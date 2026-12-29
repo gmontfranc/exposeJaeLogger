@@ -134,7 +134,23 @@ flowchart LR
 - **Docs:** [Spring Boot testing](https://docs.spring.io/spring-boot/reference/testing/index.html),
   [WireMock](https://wiremock.org/docs/), [JUnit 5 parameterized tests](https://junit.org/junit5/docs/current/user-guide/#writing-tests-parameterized-tests).
 
-### 2.10 Maven wrapper
+### 2.10 Deriving a domain status from external API fields
+- Warcraft Logs doesn't have a "timed / depleted / abandoned" field. Each `ReportFight` exposes `kill` (the key was
+  finished) and `keystoneBonus` (how many levels the key was upgraded: 1-3 when timed).
+  [`DeathTrackerService.status`](backend/src/main/java/dev/exposejae/deathtracker/runs/DeathTrackerService.java)
+  turns them into our own `enum RunStatus { TIMED, DEPLETED, INCOMPLETE }`:
+  - `kill != true` → `INCOMPLETE`
+  - otherwise `keystoneBonus > 0` → `TIMED`
+  - else `DEPLETED`
+- Why an enum and not pass-through booleans: the frontend gets one meaningful value instead of having to reimplement
+  the rule. Jackson writes a Java enum as its name (`"TIMED"`), which maps nicely to a TypeScript string union
+  (`type RunStatus = "TIMED" | "DEPLETED" | "INCOMPLETE"` in [`lib/api.ts`](frontend/src/lib/api.ts)).
+- Nullable wrappers (`Boolean kill`, `Integer keystoneBonus` in `WclModel.Fight`) because external fields can be absent.
+  `Boolean.TRUE.equals(kill)` is a null-safe check.
+- Tested with `@CsvSource(nullValues = "null", ...)`, which lets a CSV cell stand for `null`.
+- **Docs:** [WCL v2 `ReportFight` schema](https://www.warcraftlogs.com/v2-api-docs/warcraft/reportfight.doc.html).
+
+### 2.11 Maven wrapper
 - `./mvnw` downloads the Maven version pinned in `.mvn/wrapper/maven-wrapper.properties`, so everyone uses the same
   Maven without installing it. This repo has a small hand-written wrapper script. `mvn wrapper:wrapper` regenerates the
   official one.
@@ -208,10 +224,53 @@ flowchart LR
 - **Vitest:** Jest-compatible test runner that reuses the Vite config.
 - **React Testing Library:** test what the user sees (`getByRole`, `getByLabelText`), not implementation details.
   `user-event` simulates real typing and clicking.
-- **Where:** [`RunCard.test.tsx`](frontend/src/components/RunCard.test.tsx),
+- **Where:** [`RunsTable.test.tsx`](frontend/src/components/RunsTable.test.tsx) (expand/collapse, pagination),
+  [`RunsResults.test.tsx`](frontend/src/components/RunsResults.test.tsx) (filter drives the summary, chart and table),
   [`SearchForm.test.tsx`](frontend/src/components/SearchForm.test.tsx),
   [`KillingBlowChart.test.ts`](frontend/src/components/KillingBlowChart.test.ts) (pure function, no rendering needed).
+- A small test-data factory, `makeRun(overrides)` in [`test/fixtures.ts`](frontend/src/test/fixtures.ts), keeps tests
+  short: each test only spells out the fields it cares about. It's like a test builder in Java.
+- `within(element)` scopes queries to part of the page, e.g. the filter group or a table row.
 - **Docs:** [Vitest](https://vitest.dev/guide/), [Testing Library](https://testing-library.com/docs/react-testing-library/intro/).
+
+### 3.8 Compact runs table, pagination and filtering
+The first version rendered one big card per run. With 50+ runs that became an endless scroll. Now the runs are in a
+dense **table with expandable rows**, **paginated** 10 per page, with an **All / Completed / Not completed** filter.
+- **Lifting state up:** the filter state lives in [`RunsResults`](frontend/src/components/RunsResults.tsx), the closest
+  common parent of everything that depends on it. It passes the filtered runs down to the summary tiles, the chart
+  and [`RunsTable`](frontend/src/components/RunsTable.tsx), so they always agree. This is React's alternative to a
+  shared Angular service.
+  **Docs:** [Sharing state between components](https://react.dev/learn/sharing-state-between-components).
+- **Resetting state with `key`:** when the filter or the character changes, the table should go back to page 1 and
+  collapse every row. Instead of a `useEffect` that resets state, `RunsResults` renders `<RunsTable key={...filter} />`.
+  A new key makes React throw away the old component instance and mount a fresh one.
+  **Docs:** [Resetting state with a key](https://react.dev/learn/preserving-and-resetting-state#option-2-resetting-state-with-a-key).
+- **Derive, don't sync:** the current page is clamped while rendering (`Math.min(page, pageCount - 1)`) and the visible
+  rows are `runs.slice(...)`. Nothing is copied into extra state that could go stale.
+  **Docs:** [You might not need an effect](https://react.dev/learn/you-might-not-need-an-effect).
+- **`useMemo` for referential stability:** `filteredRuns` is memoized, so children that memoize on it (the chart)
+  don't recompute when an unrelated state changes.
+- **Immutable state updates:** expanded rows are a `Set`. `toggle` copies it (`new Set(previous)`) before changing
+  it, because React only re-renders when it gets a *new* object.
+- **`<Fragment key>`:** each run renders two `<tr>` (the row and its details), wrapped in a keyed `Fragment` because
+  `<>` can't take a key.
+- **Filter as a typed union:** `STATUS_FILTERS = ["all", "completed", "incomplete"] as const` in
+  [`lib/runs.ts`](frontend/src/lib/runs.ts) is the single source of both the buttons and the `StatusFilter` type. The
+  `switch` on `RunStatus` in [`RunStatusBadge`](frontend/src/components/RunStatusBadge.tsx) is exhaustive, so
+  TypeScript complains if a new status is added and not handled.
+- **Accessibility:**
+  - The expand button uses `aria-expanded` + `aria-controls`.
+  - The segmented filter is a `role="group"` of buttons with `aria-pressed`.
+  - Pagination is a `<nav aria-label="Pagination">`.
+  - Tests query those roles and names (`getByRole("button", { name: /show deaths/i })`), so the tests also check the a11y.
+  - **Docs:** [MDN: aria-expanded](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-expanded).
+- **Responsive table:**
+  - Less important columns are hidden on small screens (`hidden md:table-cell`).
+  - Badges show only their icon below `sm`, with the label kept for screen readers (`sr-only sm:not-sr-only`).
+  - The wrapper has `overflow-x-auto` as a safety net.
+- **Client-side vs server-side filtering:** the backend already returns every run, so filtering in the browser is
+  instant and costs no extra API points. With thousands of rows you would filter and paginate on the server, or
+  virtualize the list with [TanStack Virtual](https://tanstack.com/virtual) or [TanStack Table](https://tanstack.com/table).
 
 ---
 
@@ -230,7 +289,8 @@ flowchart LR
 
 ## 5. Next steps / ideas to learn more
 - **Deduplicate runs:** the same key can show up in several reports when more than one player logged it.
-- **Shareable URLs:** put the search in the URL (`?name=...`) with [TanStack Router](https://tanstack.com/router) or React Router.
+- **Sortable columns:** sort the runs table by key level, deaths or date, e.g. with [TanStack Table](https://tanstack.com/table).
+- **Shareable URLs:** put the search, the filter and the page in the URL (`?name=...`) with [TanStack Router](https://tanstack.com/router) or React Router.
 - **More data:** show avoidable damage taken, interrupts, or deaths per dungeon/affix (more GraphQL `table` data types).
 - **Rate-limit awareness:** query `rateLimitData { pointsSpentThisHour limitPerHour }` and expose it in the UI.
   Cap concurrent calls with a `Semaphore`.

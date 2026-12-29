@@ -26,7 +26,7 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
                     data {
                       code
                       startTime
-                      fights { id name keystoneLevel startTime endTime friendlyPlayers }
+                      fights { id name keystoneLevel keystoneBonus kill startTime endTime friendlyPlayers }
                       masterData { actors(type: "Player") { id name server } }
                     }
                   }

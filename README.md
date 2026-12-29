@@ -1,7 +1,9 @@
 ﻿# exposeJaeLogger
 
 Warcraft Logs Mythic+ death tracker: enter a character and see **where and how they died** in their recent
-Mythic+ keys, with a link to every log and a chart of the most frequent killing blows.
+Mythic+ keys, with a link to every log and a chart of the most frequent killing blows. Runs are shown in a compact,
+paginated table (click a row to see its deaths). You can filter them by **completed** vs **not completed**, and each
+run shows a Timed / Depleted / Not completed badge.
 
 - **Backend:** Spring Boot 3 / Java 21. Calls the [Warcraft Logs v2 GraphQL API](https://www.warcraftlogs.com/v2-api-docs/warcraft/)
   with OAuth2 client credentials and caches results with Caffeine.

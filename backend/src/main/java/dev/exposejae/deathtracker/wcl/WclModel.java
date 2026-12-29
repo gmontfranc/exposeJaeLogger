@@ -26,10 +26,14 @@ public final class WclModel {
     public record Report(String code, Long startTime, List<Fight> fights, MasterData masterData) {
     }
 
-    /** {@code keystoneLevel} is null for non-Mythic+ fights (raids, trash, ...). */
+    /**
+     * {@code keystoneLevel} is null for non-Mythic+ fights (raids, trash, ...).
+     * {@code kill} is true when the key was completed; {@code keystoneBonus} is the number of upgrade
+     * levels (1-3) for a timed key, 0 or null when it was completed over time.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Fight(int id, String name, Integer keystoneLevel, long startTime, Long endTime,
-                        List<Integer> friendlyPlayers) {
+                        List<Integer> friendlyPlayers, Boolean kill, Integer keystoneBonus) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

@@ -17,6 +17,8 @@ export interface Death {
   abilityId: number | null
 }
 
+export type RunStatus = "TIMED" | "DEPLETED" | "INCOMPLETE"
+
 export interface Run {
   reportCode: string
   fightId: number
@@ -24,6 +26,10 @@ export interface Run {
   keyLevel: number
   startedAt: number | null
   durationMs: number | null
+  /** TIMED/DEPLETED = key completed (in time / over time), INCOMPLETE = abandoned or not finished. */
+  status: RunStatus
+  /** Keystone upgrade levels (1-3) when timed, otherwise 0. */
+  upgrades: number
   url: string
   deaths: Death[]
 }

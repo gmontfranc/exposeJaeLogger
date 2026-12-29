@@ -1,8 +1,6 @@
 import { useState } from "react"
 import { Skull, TriangleAlert } from "lucide-react"
-import { KillingBlowChart } from "@/components/KillingBlowChart"
-import { RunCard } from "@/components/RunCard"
-import { RunsSummary } from "@/components/RunsSummary"
+import { RunsResults } from "@/components/RunsResults"
 import { SearchForm } from "@/components/SearchForm"
 import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -48,9 +46,10 @@ function Results({ params, query }: { params: SearchParams | null; query: Return
 
   if (query.isPending) {
     return (
-      <div className="grid gap-4" aria-label="Loading">
-        {Array.from({ length: 3 }, (_, i) => (
-          <Skeleton key={i} className="h-32 w-full" />
+      <div className="grid gap-2" aria-label="Loading">
+        <Skeleton className="h-20 w-full" />
+        {Array.from({ length: 6 }, (_, i) => (
+          <Skeleton key={i} className="h-10 w-full" />
         ))}
       </div>
     )
@@ -76,15 +75,5 @@ function Results({ params, query }: { params: SearchParams | null; query: Return
     )
   }
 
-  return (
-    <div className="grid gap-6">
-      <RunsSummary runs={runs} />
-      <KillingBlowChart runs={runs} />
-      <section className="grid gap-4" aria-label="Runs">
-        {runs.map((run) => (
-          <RunCard key={`${run.reportCode}-${run.fightId}`} run={run} />
-        ))}
-      </section>
-    </div>
-  )
+  return <RunsResults data={query.data} />
 }

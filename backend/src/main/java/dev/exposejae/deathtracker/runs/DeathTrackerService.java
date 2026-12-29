@@ -89,8 +89,24 @@ public class DeathTrackerService {
                 fight.keystoneLevel(),
                 startedAt,
                 durationMs,
+                status(fight),
+                upgrades(fight),
                 REPORT_URL.formatted(report.code(), fight.id()),
                 deaths);
+    }
+
+    static RunsResponse.RunStatus status(WclModel.Fight fight) {
+        if (!Boolean.TRUE.equals(fight.kill())) {
+            return RunsResponse.RunStatus.INCOMPLETE;
+        }
+        return upgrades(fight) > 0 ? RunsResponse.RunStatus.TIMED : RunsResponse.RunStatus.DEPLETED;
+    }
+
+    static int upgrades(WclModel.Fight fight) {
+        if (!Boolean.TRUE.equals(fight.kill()) || fight.keystoneBonus() == null) {
+            return 0;
+        }
+        return Math.max(0, fight.keystoneBonus());
     }
 
     private static RunsResponse.Death toDeath(WclModel.DeathEntry entry, WclModel.Fight fight) {

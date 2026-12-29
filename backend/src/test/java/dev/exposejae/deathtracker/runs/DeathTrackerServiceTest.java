@@ -112,8 +112,24 @@ class DeathTrackerServiceTest {
         assertThat(DeathTrackerService.simplify(realm)).isEqualTo(expected);
     }
 
+    @ParameterizedTest
+    @CsvSource(nullValues = "null", value = {
+            "true, 3, TIMED, 3",
+            "true, 1, TIMED, 1",
+            "true, 0, DEPLETED, 0",
+            "true, null, DEPLETED, 0",
+            "false, 0, INCOMPLETE, 0",
+            "null, null, INCOMPLETE, 0"})
+    void derivesRunStatusFromKillAndKeystoneBonus(Boolean kill, Integer bonus,
+                                                  RunsResponse.RunStatus expectedStatus, int expectedUpgrades) {
+        Fight fight = new Fight(1, "Ara-Kara", 12, 0L, 1_000L, List.of(5), kill, bonus);
+
+        assertThat(DeathTrackerService.status(fight)).isEqualTo(expectedStatus);
+        assertThat(DeathTrackerService.upgrades(fight)).isEqualTo(expectedUpgrades);
+    }
+
     private static Fight fight(int id, String name, Integer keyLevel, List<Integer> players) {
-        return new Fight(id, name, keyLevel, 1_000L, 1_801_000L, players);
+        return new Fight(id, name, keyLevel, 1_000L, 1_801_000L, players, true, 1);
     }
 
     private static MasterData actors(Actor... actors) {

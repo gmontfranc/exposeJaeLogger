@@ -35,7 +35,7 @@ export function KillingBlowChart({ runs }: { runs: Run[] }) {
     <Card>
       <CardHeader>
         <CardTitle>Most frequent killing blows</CardTitle>
-        <CardDescription>Across the runs listed below</CardDescription>
+        <CardDescription>Across the runs in the table below</CardDescription>
       </CardHeader>
       <CardContent>
         <ul className="grid gap-2" aria-label="Killing blows">

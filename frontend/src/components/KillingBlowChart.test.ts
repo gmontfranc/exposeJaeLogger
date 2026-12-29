@@ -11,6 +11,8 @@ const run = (...deaths: Death[]): Run => ({
   keyLevel: 10,
   startedAt: null,
   durationMs: null,
+  status: "TIMED",
+  upgrades: 1,
   url: "u",
   deaths,
 })

@@ -10,9 +10,21 @@ public record RunsResponse(String character, String realm, String region, int mi
      *
      * @param startedAt  epoch millis, or null if unknown
      * @param durationMs run duration, or null if unknown
+     * @param status     whether the key was timed, completed over time, or not completed
+     * @param upgrades   keystone upgrade levels (1-3) for a timed key, otherwise 0
      */
     public record Run(String reportCode, int fightId, String dungeon, int keyLevel,
-                      Long startedAt, Long durationMs, String url, List<Death> deaths) {
+                      Long startedAt, Long durationMs, RunStatus status, int upgrades,
+                      String url, List<Death> deaths) {
+    }
+
+    public enum RunStatus {
+        /** Completed within the timer (keystone upgraded). */
+        TIMED,
+        /** Completed, but over time. */
+        DEPLETED,
+        /** Abandoned, wiped out, or the log stops before the end. */
+        INCOMPLETE
     }
 
     /**

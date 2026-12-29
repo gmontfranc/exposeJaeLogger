@@ -74,6 +74,7 @@ class RunsApiIntegrationTest {
                           "startTime": 1700000000000,
                           "fights": [
                             {"id": 1, "name": "Ara-Kara, City of Echoes", "keystoneLevel": 12,
+                             "kill": true, "keystoneBonus": 2,
                              "startTime": 1000, "endTime": 1801000, "friendlyPlayers": [5, 6]},
                             {"id": 2, "name": "The Stonevault", "keystoneLevel": 8,
                              "startTime": 2000000, "endTime": 3000000, "friendlyPlayers": [5]}
@@ -105,6 +106,8 @@ class RunsApiIntegrationTest {
                 .andExpect(jsonPath("$.runs[0].dungeon").value("Ara-Kara, City of Echoes"))
                 .andExpect(jsonPath("$.runs[0].keyLevel").value(12))
                 .andExpect(jsonPath("$.runs[0].durationMs").value(1_800_000))
+                .andExpect(jsonPath("$.runs[0].status").value("TIMED"))
+                .andExpect(jsonPath("$.runs[0].upgrades").value(2))
                 .andExpect(jsonPath("$.runs[0].url").value("https://www.warcraftlogs.com/reports/abc123?fight=1"))
                 .andExpect(jsonPath("$.runs[0].deaths.length()").value(1))
                 .andExpect(jsonPath("$.runs[0].deaths[0].time").value("1:23"))
