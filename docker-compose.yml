@@ -1,0 +1,16 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      # Docker Compose reads these from the git-ignored .env file next to this compose file.
+      WCL_CLIENT_ID: ${WCL_CLIENT_ID:?Set WCL_CLIENT_ID in .env (see .env.example)}
+      WCL_CLIENT_SECRET: ${WCL_CLIENT_SECRET:?Set WCL_CLIENT_SECRET in .env (see .env.example)}
+    ports:
+      - "8080:8080"
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend

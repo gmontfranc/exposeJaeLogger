@@ -1,0 +1,38 @@
+spring:
+  application:
+    name: death-tracker
+  config:
+    # Lets you keep WCL_CLIENT_ID / WCL_CLIENT_SECRET in a git-ignored .env file for local runs.
+    # The [.properties] hint tells Spring Boot to parse the KEY=VALUE file as a properties file.
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:../.env[.properties]
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+  security:
+    oauth2:
+      client:
+        registration:
+          wcl:
+            # Never hard-code these: they come from environment variables (or the git-ignored .env).
+            client-id: ${WCL_CLIENT_ID:}
+            client-secret: ${WCL_CLIENT_SECRET:}
+            authorization-grant-type: client_credentials
+            provider: wcl
+        provider:
+          wcl:
+            token-uri: ${WCL_TOKEN_URI:https://www.warcraftlogs.com/oauth/token}
+
+wcl:
+  api-url: ${WCL_API_URL:https://www.warcraftlogs.com/api/v2/client}
+  registration-id: wcl
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,caches,metrics

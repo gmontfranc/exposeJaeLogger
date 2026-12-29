@@ -1,0 +1,28 @@
+#!/bin/sh
+# Lightweight Maven Wrapper: downloads the Maven version pinned in .mvn/wrapper/maven-wrapper.properties
+# into ~/.m2/wrapper/dists on first use, then runs it. Regenerate the official wrapper any time with:
+#   mvn wrapper:wrapper
+set -e
+
+BASEDIR=$(cd "$(dirname "$0")" && pwd)
+PROPS="$BASEDIR/.mvn/wrapper/maven-wrapper.properties"
+DIST_URL=$(sed -n 's/^distributionUrl=//p' "$PROPS" | tr -d '\r')
+DIST_URL=$(echo "$DIST_URL" | sed 's/-bin\.zip$/-bin.tar.gz/')
+DIST_NAME=$(basename "$DIST_URL" -bin.tar.gz)
+MAVEN_HOME="${MAVEN_USER_HOME:-$HOME/.m2}/wrapper/dists/$DIST_NAME"
+
+if [ ! -x "$MAVEN_HOME/bin/mvn" ]; then
+  echo "Downloading $DIST_URL"
+  TMP_DIR=$(mktemp -d)
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$TMP_DIR/maven.tar.gz" "$DIST_URL"
+  else
+    wget -q -O "$TMP_DIR/maven.tar.gz" "$DIST_URL"
+  fi
+  tar -xzf "$TMP_DIR/maven.tar.gz" -C "$TMP_DIR"
+  mkdir -p "$MAVEN_HOME"
+  cp -R "$TMP_DIR/$DIST_NAME/." "$MAVEN_HOME/"
+  rm -rf "$TMP_DIR"
+fi
+
+exec "$MAVEN_HOME/bin/mvn" "$@"
