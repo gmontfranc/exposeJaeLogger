@@ -13,5 +13,8 @@ RUN mvn -B -q -DskipTests package
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=build /app/target/death-tracker.jar app.jar
+# Where the H2 database file goes (mounted as a volume by docker-compose.yml).
+RUN mkdir -p /data
+ENV DATA_DIR=/data
 EXPOSE 8080
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app/app.jar"]

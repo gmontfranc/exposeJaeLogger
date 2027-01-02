@@ -5,6 +5,12 @@ services:
       # Docker Compose reads these from the git-ignored .env file next to this compose file.
       WCL_CLIENT_ID: ${WCL_CLIENT_ID:?Set WCL_CLIENT_ID in .env (see .env.example)}
       WCL_CLIENT_SECRET: ${WCL_CLIENT_SECRET:?Set WCL_CLIENT_SECRET in .env (see .env.example)}
+      WCL_SEASON_ZONE_ID: ${WCL_SEASON_ZONE_ID:-}
+      WCL_SEASON_START: ${WCL_SEASON_START:-}
+      # The H2 database file lives here; the named volume keeps it across container rebuilds.
+      DATA_DIR: /data
+    volumes:
+      - backend-data:/data
     ports:
       - "8080:8080"
 
@@ -14,3 +20,6 @@ services:
       - "3000:80"
     depends_on:
       - backend
+
+volumes:
+  backend-data:

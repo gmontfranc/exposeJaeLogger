@@ -9,29 +9,31 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Warcraft Logs rate-limits the API by "points per hour", so we cache aggressively.
+ * In-memory caches (Caffeine) for data that changes. Data that never changes (the fights and deaths of an
+ * uploaded report) goes to the database instead, see {@code ReportStore}.
  * <ul>
- *   <li>{@link #RECENT_REPORTS}: short TTL, new runs show up as the player keeps playing.</li>
- *   <li>{@link #DEATH_TABLES}: long TTL, a finished fight in an uploaded report never changes.</li>
+ *   <li>{@link #REPORT_LISTS}: a character's list of recent reports. Short TTL: new keys show up as the player
+ *       keeps playing.</li>
+ *   <li>{@link #ZONES}: Warcraft Logs zones, used to find the current Mythic+ season and its dungeons.</li>
  * </ul>
  */
 @Configuration(proxyBeanMethods = false)
 public class CacheConfig {
 
-    public static final String RECENT_REPORTS = "recentReports";
-    public static final String DEATH_TABLES = "deathTables";
+    public static final String REPORT_LISTS = "reportLists";
+    public static final String ZONES = "zones";
 
     @Bean
     CacheManager cacheManager() {
         var cacheManager = new CaffeineCacheManager();
-        cacheManager.registerCustomCache(RECENT_REPORTS, Caffeine.newBuilder()
+        cacheManager.registerCustomCache(REPORT_LISTS, Caffeine.newBuilder()
                 .expireAfterWrite(Duration.ofMinutes(5))
                 .maximumSize(500)
                 .recordStats()
                 .build());
-        cacheManager.registerCustomCache(DEATH_TABLES, Caffeine.newBuilder()
-                .expireAfterWrite(Duration.ofHours(24))
-                .maximumSize(5_000)
+        cacheManager.registerCustomCache(ZONES, Caffeine.newBuilder()
+                .expireAfterWrite(Duration.ofHours(12))
+                .maximumSize(10)
                 .recordStats()
                 .build());
         return cacheManager;

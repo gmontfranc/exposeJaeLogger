@@ -15,6 +15,14 @@ export interface Death {
   offsetMs: number
   killingBlow: string
   abilityId: number | null
+  /** Set when a tank died shortly before: such deaths are usually not the player's fault. */
+  afterTankDeath: TankDeath | null
+}
+
+export interface TankDeath {
+  tank: string
+  /** "m:ss" into the run. */
+  time: string
 }
 
 export type RunStatus = "TIMED" | "DEPLETED" | "INCOMPLETE"
@@ -39,6 +47,8 @@ export interface RunsResponse {
   realm: string
   region: Region
   minKeyLevel: number
+  /** Deaths this soon after a tank death are flagged with afterTankDeath. */
+  tankDeathWindowMs: number
   runs: Run[]
 }
 
@@ -61,14 +71,32 @@ export function toRealmSlug(realm: string): string {
     .replace(/\s+/g, "-")
 }
 
+export type CharacterParams = Pick<SearchParams, "name" | "realm" | "region">
+
+function characterPath(params: CharacterParams): string {
+  return [params.region, toRealmSlug(params.realm), params.name.trim()].map(encodeURIComponent).join("/")
+}
+
 export async function fetchRuns(params: SearchParams, signal?: AbortSignal): Promise<RunsResponse> {
-  const path = [params.region, toRealmSlug(params.realm), params.name.trim()].map(encodeURIComponent).join("/")
   const query = new URLSearchParams({
     minKeyLevel: String(params.minKeyLevel),
     limit: String(params.limit),
   })
+  return getJson<RunsResponse>(`/api/characters/${characterPath(params)}/runs?${query}`, signal)
+}
 
-  const response = await fetch(`/api/characters/${path}/runs?${query}`, {
+/** @param timeZone IANA zone used to count "days played", e.g. "Europe/Paris". */
+export async function fetchResilience(
+  params: CharacterParams,
+  timeZone: string,
+  signal?: AbortSignal,
+): Promise<ResilienceResponse> {
+  const query = new URLSearchParams({ timeZone })
+  return getJson<ResilienceResponse>(`/api/characters/${characterPath(params)}/resilience?${query}`, signal)
+}
+
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, {
     signal,
     headers: { Accept: "application/json" },
   })
@@ -85,5 +113,44 @@ export async function fetchRuns(params: SearchParams, signal?: AbortSignal): Pro
     throw new ApiError(message, response.status)
   }
 
-  return (await response.json()) as RunsResponse
+  return (await response.json()) as T
+}
+
+// Mirrors backend/.../resilience/ResilienceResponse.java.
+export interface ResilienceDungeon {
+  encounterId: number
+  name: string
+  /** Highest key timed in this dungeon, null if never timed. */
+  bestTimedLevel: number | null
+}
+
+export interface ResilienceLevel {
+  level: number
+  /** Epoch millis of the first timed key at this level or higher. */
+  startedAt: number
+  /** Epoch millis when the key that completed the set ended. */
+  reachedAt: number
+  completedWith: string | null
+  keysPlayed: number
+  timedKeys: number
+  timeInKeysMs: number
+  daysPlayed: number
+  calendarDays: number
+}
+
+export interface ResilienceResponse {
+  character: string
+  realm: string
+  region: Region
+  season: { zoneId: number; name: string }
+  timeZone: string
+  /** Every dungeon timed at this level or higher; null while a dungeon was never timed. */
+  resilience: number | null
+  dungeons: ResilienceDungeon[]
+  levels: ResilienceLevel[]
+  nextLevel: { level: number; missing: ResilienceDungeon[] } | null
+  reportsScanned: number
+  keysCounted: number
+  /** The report limit was hit before the start of the season. */
+  truncated: boolean
 }

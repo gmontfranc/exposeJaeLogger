@@ -7,6 +7,8 @@
 target/
 *.class
 *.log
+# Local H2 database (persistent report cache)
+data/
 
 # Node / Vite
 node_modules/

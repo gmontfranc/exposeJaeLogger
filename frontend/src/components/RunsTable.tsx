@@ -4,7 +4,7 @@ import { DeathList } from "@/components/DeathList"
 import { RunStatusBadge } from "@/components/RunStatusBadge"
 import { Button } from "@/components/ui/button"
 import type { Run } from "@/lib/api"
-import { runKey } from "@/lib/runs"
+import { countedDeaths, runKey } from "@/lib/runs"
 import { cn, formatDuration } from "@/lib/utils"
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
@@ -12,13 +12,15 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 interface RunsTableProps {
   runs: Run[]
   pageSize?: number
+  /** Whether deaths right after a tank death count in the "Deaths" column. */
+  includeTankDeaths?: boolean
 }
 
 /**
  * One compact row per run; click a row to expand its deaths. Paginated so 50+ runs don't turn into an
  * endless scroll. Parents reset the page (and expanded rows) by changing this component's `key`.
  */
-export function RunsTable({ runs, pageSize = 10 }: RunsTableProps) {
+export function RunsTable({ runs, pageSize = 10, includeTankDeaths = false }: RunsTableProps) {
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -68,6 +70,8 @@ export function RunsTable({ runs, pageSize = 10 }: RunsTableProps) {
               const key = runKey(run)
               const isOpen = expanded.has(key)
               const detailsId = `run-details-${key}`
+              const deathCount = countedDeaths(run, includeTankDeaths).length
+              const excusedCount = run.deaths.length - deathCount
               return (
                 <Fragment key={key}>
                   <tr
@@ -111,10 +115,18 @@ export function RunsTable({ runs, pageSize = 10 }: RunsTableProps) {
                     <td
                       className={cn(
                         "px-2 py-2 text-right font-semibold tabular-nums",
-                        run.deaths.length === 0 ? "text-success" : "text-destructive",
+                        deathCount === 0 ? "text-success" : "text-destructive",
                       )}
                     >
-                      {run.deaths.length}
+                      {deathCount}
+                      {excusedCount > 0 && (
+                        <span
+                          className="ml-1 text-xs font-normal text-muted-foreground"
+                          title={`${excusedCount} more right after a tank death, not counted`}
+                        >
+                          +{excusedCount}
+                        </span>
+                      )}
                     </td>
                     <td className="px-1 py-2 text-right sm:px-3">
                       <Button asChild variant="ghost" size="sm" onClick={(event) => event.stopPropagation()}>
@@ -127,7 +139,7 @@ export function RunsTable({ runs, pageSize = 10 }: RunsTableProps) {
                   {isOpen && (
                     <tr id={detailsId} className="border-b bg-muted/20 last:border-b-0">
                       <td colSpan={8} className="px-4 py-3 sm:pl-12">
-                        <DeathList deaths={run.deaths} />
+                        <DeathList deaths={run.deaths} includeTankDeaths={includeTankDeaths} />
                       </td>
                     </tr>
                   )}

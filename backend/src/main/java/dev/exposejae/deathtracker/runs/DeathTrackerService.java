@@ -3,15 +3,14 @@ package dev.exposejae.deathtracker.runs;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.Callable;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
-import dev.exposejae.deathtracker.wcl.WarcraftLogsApiException;
-import dev.exposejae.deathtracker.wcl.WarcraftLogsClient;
+import dev.exposejae.deathtracker.config.WclProperties;
+import dev.exposejae.deathtracker.reports.ReportService;
 import dev.exposejae.deathtracker.wcl.WclModel;
 import org.springframework.stereotype.Service;
 
@@ -23,11 +22,15 @@ public class DeathTrackerService {
 
     static final String REPORT_URL = "https://www.warcraftlogs.com/reports/%s?fight=%d";
     static final String UNKNOWN_ABILITY = "unknown";
+    /** Tank specialisations, used when Warcraft Logs' role assignment (playerDetails) is not available. */
+    static final Set<String> TANK_SPECS = Set.of("blood", "protection", "guardian", "brewmaster", "vengeance");
 
-    private final WarcraftLogsClient client;
+    private final ReportService reportService;
+    private final long tankDeathWindowMs;
 
-    public DeathTrackerService(WarcraftLogsClient client) {
-        this.client = client;
+    public DeathTrackerService(ReportService reportService, WclProperties properties) {
+        this.reportService = reportService;
+        this.tankDeathWindowMs = properties.tankDeathWindow().toMillis();
     }
 
     public RunsResponse findRuns(String name, String realmSlug, String region, int minKeyLevel, int limit) {
@@ -36,46 +39,50 @@ public class DeathTrackerService {
         String normalizedRegion = region.trim().toLowerCase(Locale.ROOT);
 
         // Lower-cased name keeps the cache key stable for "Jae" vs "jae" (WCL itself is case-insensitive).
-        List<WclModel.Report> reports = client.recentReports(
+        List<WclModel.Report> reports = reportService.recentReports(
                 normalizedName.toLowerCase(Locale.ROOT), normalizedRealm, normalizedRegion, limit);
 
-        List<RunCandidate> candidates = reports.stream()
-                .flatMap(report -> {
-                    Set<Integer> playerIds = playerActorIds(report, normalizedName, normalizedRealm);
-                    return safe(report.fights()).stream()
-                            .filter(fight -> isMatchingRun(fight, playerIds, minKeyLevel))
-                            .map(fight -> new RunCandidate(report, fight, playerIds));
-                })
+        // One task per report: each fetches the deaths of all its matching fights in a single request.
+        List<Callable<List<RunsResponse.Run>>> tasks = reports.stream()
+                .<Callable<List<RunsResponse.Run>>>map(report -> () -> runsOf(report, normalizedName, normalizedRealm, minKeyLevel))
                 .toList();
 
-        List<RunsResponse.Run> runs = fetchDeathsInParallel(candidates).stream()
+        List<RunsResponse.Run> runs = ReportService.inParallel(tasks).stream()
+                .flatMap(List::stream)
                 .sorted(Comparator.comparing(RunsResponse.Run::startedAt,
                         Comparator.nullsLast(Comparator.<Long>reverseOrder())))
                 .toList();
 
-        return new RunsResponse(normalizedName, normalizedRealm, normalizedRegion, minKeyLevel, runs);
+        return new RunsResponse(normalizedName, normalizedRealm, normalizedRegion, minKeyLevel, tankDeathWindowMs, runs);
     }
 
-    /**
-     * One HTTP call per run, so run them concurrently. Virtual threads make "one thread per blocking call"
-     * cheap; try-with-resources waits for all tasks before closing the executor.
-     */
-    private List<RunsResponse.Run> fetchDeathsInParallel(List<RunCandidate> candidates) {
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<RunsResponse.Run>> futures = candidates.stream()
-                    .map(candidate -> executor.submit(() -> toRun(candidate)))
-                    .toList();
-            return futures.stream().map(DeathTrackerService::await).toList();
+    private List<RunsResponse.Run> runsOf(WclModel.Report report, String name, String realmSlug, int minKeyLevel) {
+        Set<Integer> playerIds = playerActorIds(report, name, realmSlug);
+        List<WclModel.Fight> fights = safe(report.fights()).stream()
+                .filter(fight -> isMatchingRun(fight, playerIds, minKeyLevel))
+                .toList();
+        if (fights.isEmpty()) {
+            return List.of();
         }
+        Map<Integer, WclModel.FightDeaths> deaths = reportService.fightDeaths(report,
+                fights.stream().map(WclModel.Fight::id).toList());
+        return fights.stream()
+                .map(fight -> toRun(report, fight, playerIds, deaths.get(fight.id())))
+                .toList();
     }
 
-    private RunsResponse.Run toRun(RunCandidate candidate) {
-        WclModel.Report report = candidate.report();
-        WclModel.Fight fight = candidate.fight();
+    private RunsResponse.Run toRun(WclModel.Report report, WclModel.Fight fight, Set<Integer> playerIds,
+                                   WclModel.FightDeaths fightDeaths) {
+        List<WclModel.DeathEntry> entries = fightDeaths == null ? List.of() : safe(fightDeaths.entries());
+        Set<Integer> tankIds = tankIds(fight, fightDeaths);
+        List<WclModel.DeathEntry> tankDeaths = entries.stream()
+                // Our own death never "explains" itself, even when we are the tank.
+                .filter(entry -> tankIds.contains(entry.id()) && !playerIds.contains(entry.id()))
+                .toList();
 
-        List<RunsResponse.Death> deaths = client.deaths(report.code(), fight.id()).stream()
-                .filter(entry -> candidate.playerIds().contains(entry.id()))
-                .map(entry -> toDeath(entry, fight))
+        List<RunsResponse.Death> deaths = entries.stream()
+                .filter(entry -> playerIds.contains(entry.id()))
+                .map(entry -> toDeath(entry, fight, precedingTankDeath(entry, tankDeaths, tankDeathWindowMs)))
                 .sorted(Comparator.comparingLong(RunsResponse.Death::offsetMs))
                 .toList();
 
@@ -95,7 +102,41 @@ public class DeathTrackerService {
                 deaths);
     }
 
-    static RunsResponse.RunStatus status(WclModel.Fight fight) {
+    /**
+     * Tanks of a fight: Warcraft Logs' own role assignment when we have it, otherwise derived from the
+     * players' specs ({@code friendlySpecs} is index-aligned with {@code friendlyPlayers}).
+     */
+    static Set<Integer> tankIds(WclModel.Fight fight, WclModel.FightDeaths fightDeaths) {
+        if (fightDeaths != null && fightDeaths.tankIds() != null && !fightDeaths.tankIds().isEmpty()) {
+            return fightDeaths.tankIds();
+        }
+        List<Integer> players = safe(fight.friendlyPlayers());
+        List<String> specs = safe(fight.friendlySpecs());
+        return IntStream.range(0, Math.min(players.size(), specs.size()))
+                .filter(i -> isTankSpec(specs.get(i)))
+                .mapToObj(players::get)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /** "Protection", "Warrior-Protection" -> true. */
+    static boolean isTankSpec(String spec) {
+        if (spec == null) {
+            return false;
+        }
+        String name = spec.substring(spec.lastIndexOf('-') + 1).trim().toLowerCase(Locale.ROOT);
+        return TANK_SPECS.contains(name);
+    }
+
+    /** The latest tank death at most {@code windowMs} before this death, if any. */
+    static WclModel.DeathEntry precedingTankDeath(WclModel.DeathEntry death, List<WclModel.DeathEntry> tankDeaths,
+                                                  long windowMs) {
+        return tankDeaths.stream()
+                .filter(tank -> tank.timestamp() <= death.timestamp() && death.timestamp() - tank.timestamp() <= windowMs)
+                .max(Comparator.comparingLong(WclModel.DeathEntry::timestamp))
+                .orElse(null);
+    }
+
+    public static RunsResponse.RunStatus status(WclModel.Fight fight) {
         if (!Boolean.TRUE.equals(fight.kill())) {
             return RunsResponse.RunStatus.INCOMPLETE;
         }
@@ -109,18 +150,21 @@ public class DeathTrackerService {
         return Math.max(0, fight.keystoneBonus());
     }
 
-    private static RunsResponse.Death toDeath(WclModel.DeathEntry entry, WclModel.Fight fight) {
+    private static RunsResponse.Death toDeath(WclModel.DeathEntry entry, WclModel.Fight fight,
+                                              WclModel.DeathEntry tankDeath) {
         long offsetMs = Math.max(0, entry.timestamp() - fight.startTime());
         WclModel.KillingBlow killingBlow = entry.killingBlow();
         String ability = killingBlow == null || killingBlow.name() == null || killingBlow.name().isBlank()
                 ? UNKNOWN_ABILITY
                 : killingBlow.name();
         Integer abilityId = killingBlow == null ? null : killingBlow.guid();
-        return new RunsResponse.Death(formatOffset(offsetMs), offsetMs, ability, abilityId);
+        RunsResponse.TankDeath afterTankDeath = tankDeath == null ? null : new RunsResponse.TankDeath(
+                tankDeath.name(), formatOffset(Math.max(0, tankDeath.timestamp() - fight.startTime())));
+        return new RunsResponse.Death(formatOffset(offsetMs), offsetMs, ability, abilityId, afterTankDeath);
     }
 
     /** Actor ids in this report that belong to our character (same name, same realm when WCL knows it). */
-    static Set<Integer> playerActorIds(WclModel.Report report, String name, String realmSlug) {
+    public static Set<Integer> playerActorIds(WclModel.Report report, String name, String realmSlug) {
         if (report.masterData() == null) {
             return Set.of();
         }
@@ -145,29 +189,12 @@ public class DeathTrackerService {
     }
 
     /** 83_400 ms -> "1:23". */
-    static String formatOffset(long offsetMs) {
+    public static String formatOffset(long offsetMs) {
         long totalSeconds = offsetMs / 1000;
         return "%d:%02d".formatted(totalSeconds / 60, totalSeconds % 60);
     }
 
     private static <T> List<T> safe(List<T> list) {
         return list == null ? List.of() : list;
-    }
-
-    private static <T> T await(Future<T> future) {
-        try {
-            return future.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new WarcraftLogsApiException("Interrupted while fetching deaths", e);
-        } catch (ExecutionException e) {
-            if (e.getCause() instanceof RuntimeException runtimeException) {
-                throw runtimeException;
-            }
-            throw new WarcraftLogsApiException("Failed to fetch deaths", e.getCause());
-        }
-    }
-
-    private record RunCandidate(WclModel.Report report, WclModel.Fight fight, Set<Integer> playerIds) {
     }
 }

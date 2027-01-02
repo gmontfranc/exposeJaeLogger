@@ -10,15 +10,21 @@ where they help.
 
 ```mermaid
 flowchart LR
-  Browser["React SPA<br/>(Vite dev server or nginx)"] -- "GET /api/characters/..." --> API["Spring Boot<br/>RunsController"]
-  API --> Service["DeathTrackerService"]
-  Service --> Client["GraphQlWarcraftLogsClient<br/>(@Cacheable)"]
+  Browser["React SPA<br/>(Vite dev server or nginx)"] -- "GET /api/characters/..." --> API["RunsController<br/>ResilienceController"]
+  API --> Service["DeathTrackerService<br/>ResilienceService"]
+  Service --> Reports["ReportService<br/>(decides: memory, DB or API)"]
+  Reports --> Cache["Caffeine<br/>(report lists, 5 min)"]
+  Reports --> DB[("H2 file DB<br/>reports + deaths")]
+  Reports --> Client["GraphQlWarcraftLogsClient"]
   Client -- "client_credentials" --> Token["warcraftlogs.com/oauth/token"]
   Client -- "GraphQL POST + Bearer token" --> WCL["warcraftlogs.com/api/v2/client"]
 ```
 
 - The browser only ever talks to **our** backend (same origin through a proxy, so no CORS and no secrets in the browser).
-- The backend holds the Warcraft Logs credentials and translates two GraphQL queries into one simple REST response.
+- The backend holds the Warcraft Logs credentials and translates a few batched GraphQL queries into one simple REST
+  response.
+- [`ReportService`](backend/src/main/java/dev/exposejae/deathtracker/reports/ReportService.java) is the single place
+  that decides whether data comes from memory, from the database or from Warcraft Logs (see 2.4 and 2.12).
 
 ---
 
@@ -68,14 +74,25 @@ flowchart LR
 - **Docs:** [Externalized configuration](https://docs.spring.io/spring-boot/reference/features/external-config.html),
   [Compose interpolation](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/).
 
-### 2.4 Caching with Caffeine (`@Cacheable`)
-- **What:** Spring's cache abstraction: annotate a method with `@Cacheable("name")` and Spring stores the return value
-  under a key built from the arguments. Caffeine is a high-performance in-memory cache implementation.
-- **Why:** Warcraft Logs rate-limits clients by *points per hour*. Uploaded fights never change, so death tables are
-  cached for 24h. Recent reports change as the player keeps playing, so they're cached for 5 minutes.
-- **Where:** [`CacheConfig`](backend/src/main/java/dev/exposejae/deathtracker/config/CacheConfig.java) (one TTL per
-  cache via `registerCustomCache`), `@Cacheable` in `GraphQlWarcraftLogsClient`, `@EnableCaching` in
-  [`DeathTrackerApplication`](backend/src/main/java/dev/exposejae/deathtracker/DeathTrackerApplication.java).
+### 2.4 Caching: memory for what changes, a database for what doesn't
+- **What:** two layers.
+  - **Caffeine** (in-memory, [`CacheConfig`](backend/src/main/java/dev/exposejae/deathtracker/config/CacheConfig.java)):
+    the character's *report list* for 5 minutes (it changes whenever they upload a new log), and the season zones
+    for 12 hours (`@Cacheable` on `GraphQlWarcraftLogsClient.zones()`).
+  - **The H2 database** (2.12) for report details and death tables, which never change once a report is finished.
+- **Why:** Warcraft Logs rate-limits clients by *points per hour*, and every request costs time. The first version
+  only had `@Cacheable` results in memory: lost on every restart, keyed by the exact `limit`, so asking for 25 reports
+  after 10 re-downloaded everything, and one deaths query per run.
+- **How a search works now** (see [`ReportService`](backend/src/main/java/dev/exposejae/deathtracker/reports/ReportService.java)):
+  1. Report list: from Caffeine if a cached list is long enough. Asking for 10 after 25 just slices the cached
+     list; asking for more pages through the API (`page: 2, 3, ...`).
+  2. Report details: loaded from the DB. Only reports never seen before (or that grew since, because the log was
+     still live) are fetched, 10 per request, the requests running in parallel.
+  3. Deaths: from the DB, else one request per report for all of its matching fights.
+  A repeat search therefore costs one cheap list query (or zero within 5 minutes), even after a restart.
+- **Programmatic cache access:** the list cache isn't `@Cacheable` because the lookup is smarter than "same key →
+  same value" (a longer list can answer a shorter request). `CacheManager.getCache(name)` gives the same cache
+  object Spring uses for annotations.
 - **Gotchas:**
   - `@Cacheable` works through a **proxy**, so calling a cached method from *the same class* (`this.method()`)
     bypasses the cache. That's one reason the client is a separate bean from the service.
@@ -100,11 +117,13 @@ flowchart LR
   "one thread per task" style scales without reactive code.
 - **Where:**
   - `spring.threads.virtual.enabled: true` makes Tomcat handle each request on a virtual thread.
-  - [`DeathTrackerService.fetchDeathsInParallel`](backend/src/main/java/dev/exposejae/deathtracker/runs/DeathTrackerService.java)
-    fetches the deaths table of every run concurrently with `Executors.newVirtualThreadPerTaskExecutor()`.
-    Try-with-resources on an `ExecutorService` (Java 19+) waits for every task before closing.
-- **Trade-off:** parallel calls finish faster but spend the API rate-limit budget faster too. Caching softens that.
-  A `Semaphore` would be the next step to cap concurrency.
+  - [`ReportService.inParallel`](backend/src/main/java/dev/exposejae/deathtracker/reports/ReportService.java)
+    runs independent API calls concurrently with `Executors.newVirtualThreadPerTaskExecutor()`: the report-detail
+    batches, and in `DeathTrackerService.findRuns` one deaths request per report.
+    Try-with-resources on an `ExecutorService` (Java 19+) waits for every task before closing. `ExecutionException`
+    is unwrapped so callers see the original exception.
+- **Trade-off:** parallel calls finish faster but spend the API rate-limit budget faster too. Caching and batching
+  soften that. A `Semaphore` would be the next step to cap concurrency.
 - **Docs:** [JEP 444: Virtual Threads](https://openjdk.org/jeps/444),
   [Spring Boot virtual threads](https://docs.spring.io/spring-boot/reference/features/task-execution-and-scheduling.html).
 
@@ -124,13 +143,24 @@ flowchart LR
   touch business logic.
 
 ### 2.9 Testing the backend
-- **Unit test, no Spring:** [`DeathTrackerServiceTest`](backend/src/test/java/dev/exposejae/deathtracker/runs/DeathTrackerServiceTest.java)
-  uses a hand-written fake `WarcraftLogsClient`. It's fast, readable, and covers the ported Python logic (filtering,
-  realm matching, `m:ss` formatting). `@ParameterizedTest` + `@CsvSource` cover many inputs in a few lines.
-- **Full-stack test with WireMock:** [`RunsApiIntegrationTest`](backend/src/test/java/dev/exposejae/deathtracker/runs/RunsApiIntegrationTest.java)
+- **Unit tests with hand-written fakes, no Spring:**
+  [`DeathTrackerServiceTest`](backend/src/test/java/dev/exposejae/deathtracker/runs/DeathTrackerServiceTest.java)
+  wires the real `ReportService` to [`FakeWarcraftLogsClient`](backend/src/test/java/dev/exposejae/deathtracker/reports/FakeWarcraftLogsClient.java)
+  (records every call it gets) and [`InMemoryReportStore`](backend/src/test/java/dev/exposejae/deathtracker/reports/InMemoryReportStore.java)
+  (a `HashMap` pretending to be the database). So tests can assert *how many* API calls were made: "a second
+  search after a restart makes no deaths call", "10 reports after 25 makes no list call".
+  Fakes vs Mockito: a fake is real, tiny, reusable code; it reads better than `when(...).thenReturn(...)` chains once
+  several tests share the same behaviour.
+  `@ParameterizedTest` + `@CsvSource` cover many inputs in a few lines.
+- **Pure functions are the easiest to test:**
+  [`ResilienceCalculatorTest`](backend/src/test/java/dev/exposejae/deathtracker/resilience/ResilienceCalculatorTest.java)
+  feeds plain `KeyRun` records (no API, no Spring) and checks the numbers, including the "vacation" example.
+- **Full-stack test with WireMock:** [`ApiIntegrationTest`](backend/src/test/java/dev/exposejae/deathtracker/ApiIntegrationTest.java)
   boots the whole app (`@SpringBootTest` + `MockMvc`) and points both the token URL and the GraphQL URL at a local
-  WireMock server (`@DynamicPropertySource`). It checks the real OAuth2 flow (Bearer header), JSON mapping,
-  caching (`wireMock.verify(1, ...)`), 404 and 400 handling, with no real credentials needed.
+  WireMock server (`@DynamicPropertySource`). Stubs match on the GraphQL *operation name*
+  (`matchingJsonPath("$.query", containing("query FightDeaths"))`). It checks the real OAuth2 flow (Bearer header),
+  JSON mapping, that data survives a cache clear (it's in the DB), 404 and 400 handling, with no real credentials.
+  It uses an in-memory H2 (`jdbc:h2:mem:`) and empties the tables in `@BeforeEach`, so tests don't leak into each other.
 - **Docs:** [Spring Boot testing](https://docs.spring.io/spring-boot/reference/testing/index.html),
   [WireMock](https://wiremock.org/docs/), [JUnit 5 parameterized tests](https://junit.org/junit5/docs/current/user-guide/#writing-tests-parameterized-tests).
 
@@ -155,6 +185,96 @@ flowchart LR
   Maven without installing it. This repo has a small hand-written wrapper script. `mvn wrapper:wrapper` regenerates the
   official one.
 - **Docs:** [Maven Wrapper](https://maven.apache.org/wrapper/).
+
+### 2.12 Persistence: embedded H2 + Flyway + `JdbcClient`
+- **What:**
+  - **H2** is a Java database that runs *inside* the app. `jdbc:h2:file:./data/death-tracker` keeps it in a file, so
+    there's no database server to install, yet data survives restarts.
+  - **Flyway** applies versioned SQL scripts (`V1__report_cache.sql`, `V2__...`) on startup and records which ran in a
+    `flyway_schema_history` table: the schema is versioned in git like code. Think Liquibase, simpler.
+  - **`JdbcClient`** (Spring 6.1) is the fluent successor of `JdbcTemplate`:
+    `jdbc.sql("SELECT ...").param("code", code).query(String.class).optional()`.
+- **Where:** [`V1__report_cache.sql`](backend/src/main/resources/db/migration/V1__report_cache.sql),
+  [`ReportStore`](backend/src/main/java/dev/exposejae/deathtracker/reports/ReportStore.java) (the port) and
+  [`JdbcReportStore`](backend/src/main/java/dev/exposejae/deathtracker/reports/JdbcReportStore.java) (the adapter),
+  datasource in [`application.yml`](backend/src/main/resources/application.yml).
+  In Docker the file lives in the `backend-data` **named volume** (`DATA_DIR=/data`); locally in the git-ignored `./data`.
+- **Design choices:**
+  - **Store JSON, not a normalized schema.** We only ever look reports up by code and never query inside them, so
+    one `payload CLOB` column with the Jackson-serialized record is enough. Adding a field to the records needs no migration.
+  - **Cache invalidation via versioning.** A report can still grow while someone logs live. Each row stores the
+    report's `end_time`, and a row is only reused when it matches the `endTime` in the (fresh) report list. A new
+    `endTime` = a new version = refetch. Death rows carry the same `report_end_time`.
+  - **No JPA:** for "save a blob, load a blob by key", `JdbcClient` and 20 lines of SQL are simpler than entities.
+    Good contrast if you know Spring Data JPA.
+  - **MERGE:** `MERGE INTO report KEY (code) VALUES (...)` is H2's upsert. PostgreSQL would use `INSERT ... ON CONFLICT`.
+- **Switching to PostgreSQL later:** add a `postgres` service to Compose, the `postgresql` driver and
+  `flyway-database-postgresql`, change `spring.datasource.url`, and adapt the upsert.
+- **Docs:** [H2](https://www.h2database.com/html/features.html),
+  [Flyway with Spring Boot](https://docs.spring.io/spring-boot/how-to/data-initialization.html#howto.data-initialization.migration-tool.flyway),
+  [JdbcClient](https://docs.spring.io/spring-framework/reference/data-access/jdbc/core.html#jdbc-JdbcClient).
+
+### 2.13 GraphQL batching: aliases, fragments and pagination
+- **Aliases** let one query ask for the same field several times with different arguments:
+  ```graphql
+  query ReportDetails($c0: String!, $c1: String!) {
+    reportData {
+      r0: report(code: $c0) { ...ReportFields }
+      r1: report(code: $c1) { ...ReportFields }
+    }
+  }
+  ```
+  The response has `r0` and `r1` keys. [`GraphQlWarcraftLogsClient`](backend/src/main/java/dev/exposejae/deathtracker/wcl/GraphQlWarcraftLogsClient.java)
+  builds such documents for 10 reports at a time, and for deaths `d12: table(dataType: Deaths, fightIDs: [12])`
+  plus `p12: playerDetails(fightIDs: [12])` for every run of a report. 30 runs across 10 reports used to be 30
+  requests, now it's at most 10, and 0 once stored.
+- **Fragments** (`fragment ReportFields on Report { ... }`) avoid repeating the same selection for every alias.
+- **Operation names** (`query FightDeaths`) show up in logs and let WireMock stubs match a request by what it does.
+- **Pagination:** `recentReports(limit: 100, page: 2)` returns `has_more_pages`. The service pages only as far as
+  needed: the asked-for number of reports, or until reports start before the season start.
+- **Why aliases are built dynamically:** GraphQL variables can't make a *selection* repeat, so the document is
+  generated. Only numbers and `$variables` go into it, never user input, so there's no injection risk.
+- **Docs:** [GraphQL aliases and fragments](https://graphql.org/learn/queries/#aliases),
+  [WCL `Report` schema](https://www.warcraftlogs.com/v2-api-docs/warcraft/report.doc.html).
+
+### 2.14 Not blaming you for the tank: the tank-death rule
+- **Rule:** when a **tank** dies, whoever they were tanking hits the group next. Any of your deaths within
+  `wcl.tank-death-window` (default `20s`) **after** a tank death is flagged `afterTankDeath: { tank, time }`. The
+  frontend shows it greyed out and doesn't count it, unless you tick "Count deaths after a tank death".
+  If *you* are the tank, your own death never excuses itself.
+- **Which players are tanks:** Warcraft Logs' own role assignment from `playerDetails(fightIDs)` (`tanks`, `healers`,
+  `dps`), fetched in the same aliased query as the deaths. If it's missing, fall back to the specs in
+  `friendlySpecs` (Protection, Blood, Guardian, Brewmaster, Vengeance).
+- **Backend flags, frontend decides:** the API returns *every* death plus the flag, and the toggle just filters on
+  the client. Changing your mind costs no request.
+- `Duration` in `@ConfigurationProperties`: `tank-death-window: 20s` binds to a `java.time.Duration`. Spring
+  understands `20s`, `1m`, `PT20S`.
+- **Where:** `toRun` / `tankIds` / `precedingTankDeath` in
+  [`DeathTrackerService`](backend/src/main/java/dev/exposejae/deathtracker/runs/DeathTrackerService.java),
+  `countedDeaths` in [`lib/runs.ts`](frontend/src/lib/runs.ts).
+
+### 2.15 Resilience: measuring *effective* effort
+- **Definition used:** resilience N = every dungeon of the current season timed at +N or higher.
+- **Effort for level N:** from your first timed key at +N or higher until the key that completed the set:
+  - every key played in that span, timed or not, at any level;
+  - time spent inside keys (the sum of run durations);
+  - **distinct days played** (in your time zone, sent by the browser as an IANA id such as `Europe/Paris`), next to
+    the calendar days for comparison.
+  The two-week vacation example from the question: 21 calendar days, but maybe 3 days played.
+- **Algorithm:** [`ResilienceCalculator`](backend/src/main/java/dev/exposejae/deathtracker/resilience/ResilienceCalculator.java)
+  is a pure static function: `compute(dungeons, keys, zone)`. It deduplicates keys logged by several group members
+  (same dungeon and level, starting within 2 minutes), takes the best timed level per dungeon (resilience = the
+  minimum of those), then walks the keys in time order for each level.
+- **The season:** [`ResilienceService`](backend/src/main/java/dev/exposejae/deathtracker/resilience/ResilienceService.java)
+  uses `WCL_SEASON_ZONE_ID` if set, otherwise the newest non-frozen Warcraft Logs zone named "Mythic+..."; its
+  encounters are the season's dungeons. `WCL_SEASON_START` (optional) stops the scan at the season start.
+- **Limits, stated in the UI:**
+  - Only logged keys count.
+  - Only reports whose zone is the M+ season are read; a key logged inside a raid report is missed.
+  - The scan stops at `wcl.season.max-reports` (300), flagged as `truncated`.
+- **Time zones:** `ZoneId.of(timeZone)` validates the parameter (an unknown id → `400`), and
+  `Instant.ofEpochMilli(t).atZone(zone).toLocalDate()` gives the local day of a key.
+  **Docs:** [java.time](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/package-summary.html).
 
 ---
 
@@ -226,6 +346,9 @@ flowchart LR
   `user-event` simulates real typing and clicking.
 - **Where:** [`RunsTable.test.tsx`](frontend/src/components/RunsTable.test.tsx) (expand/collapse, pagination),
   [`RunsResults.test.tsx`](frontend/src/components/RunsResults.test.tsx) (filter drives the summary, chart and table),
+  [`RunsResults.tankDeaths.test.tsx`](frontend/src/components/RunsResults.tankDeaths.test.tsx) (the toggle changes
+  counts, chart and the "not counted" marker),
+  [`ResilienceView.test.tsx`](frontend/src/components/ResilienceView.test.tsx) (renders a fake API response),
   [`SearchForm.test.tsx`](frontend/src/components/SearchForm.test.tsx),
   [`KillingBlowChart.test.ts`](frontend/src/components/KillingBlowChart.test.ts) (pure function, no rendering needed).
 - A small test-data factory, `makeRun(overrides)` in [`test/fixtures.ts`](frontend/src/test/fixtures.ts), keeps tests
@@ -272,6 +395,31 @@ dense **table with expandable rows**, **paginated** 10 per page, with an **All /
   instant and costs no extra API points. With thousands of rows you would filter and paginate on the server, or
   virtualize the list with [TanStack Virtual](https://tanstack.com/virtual) or [TanStack Table](https://tanstack.com/table).
 
+### 3.9 Tabs, a toggle, and queries that only run when needed
+- **Accessible tabs without a library:** [`components/ui/tabs.tsx`](frontend/src/components/ui/tabs.tsx) follows the
+  [WAI-ARIA tabs pattern](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/):
+  - `role="tablist"` / `role="tab"` / `role="tabpanel"`, linked with `aria-controls` / `aria-labelledby`;
+  - `aria-selected` on the active tab;
+  - a *roving tabIndex* (only the active tab is in the Tab order) and arrow / Home / End keys to move between tabs.
+  It's a **generic component** (`Tabs<T extends string>`), so `onChange` receives the exact union type
+  (`"deaths" | "resilience"`). [Radix Tabs](https://www.radix-ui.com/primitives/docs/components/tabs) (what
+  shadcn/ui uses) would do the same. Writing it once shows what those libraries do for you.
+- **Native checkbox as a toggle:** [`TankDeathToggle`](frontend/src/components/TankDeathToggle.tsx) is a real
+  `<input type="checkbox">` inside a `<label>`: keyboard, screen readers and "click the text" all work for free.
+  Tailwind's `has-focus-visible:` variant puts the focus ring on the label.
+- **Derived data instead of mutated data:** `withCountedDeaths(runs, include)` in [`lib/runs.ts`](frontend/src/lib/runs.ts)
+  returns copies of the runs with the excused deaths removed. The summary and chart get those copies, while the table
+  still gets the full runs so it can show the greyed deaths.
+- **Lazy queries with `enabled`:** `useRuns(params, tab === "deaths")` and `useResilience(params, tab === "resilience")`
+  in [`App.tsx`](frontend/src/App.tsx). A query with `enabled: false` doesn't fetch, but keeps its cached data. So the
+  expensive season scan only runs when you open the Resilience tab, and switching tabs back and forth is instant.
+- **Query keys only hold what matters:** the resilience key is `["resilience", {name, realm, region}, timeZone]`.
+  Changing "Min key" or "Reports" doesn't refetch it, because those don't affect resilience.
+- **Render props:** `QueryState` in `App.tsx` takes `children: (data) => ReactNode`, so loading and error handling is
+  written once for both tabs and the child only renders when `data` is there (with the right type).
+- **`Intl`:** `Intl.DateTimeFormat().resolvedOptions().timeZone` gives the browser's IANA time zone, sent to the
+  backend so "days played" uses your midnight and not the server's.
+
 ---
 
 ## 4. Docker and Docker Compose
@@ -283,18 +431,46 @@ dense **table with expandable rows**, **paginated** 10 per page, with an **All /
 - **nginx as reverse proxy:** [`frontend/nginx.conf`](frontend/nginx.conf) serves the SPA and forwards `/api/` to the
   `backend` service. Compose's internal DNS resolves service names.
 - [`docker-compose.yml`](docker-compose.yml) wires both services and injects the credentials from `.env`.
-- **Docs:** [Multi-stage builds](https://docs.docker.com/build/building/multi-stage/), [Compose file reference](https://docs.docker.com/reference/compose-file/).
+- **Named volumes:** `backend-data:/data` keeps the H2 database file outside the container, so
+  `docker compose up --build` (a brand-new container) still has every report fetched before.
+  `docker compose down -v` deletes the volume, which is how you reset the cache.
+- **Docs:** [Multi-stage builds](https://docs.docker.com/build/building/multi-stage/), [Compose file reference](https://docs.docker.com/reference/compose-file/),
+  [Volumes](https://docs.docker.com/engine/storage/volumes/).
 
 ---
 
-## 5. Next steps / ideas to learn more
-- **Deduplicate runs:** the same key can show up in several reports when more than one player logged it.
+## 5. Git worktrees (how the agent worked next to you)
+- **What:** one repository (one `.git` folder, one set of commits and branches) with **several working folders**,
+  each with a different branch checked out. `git worktree add ../other-folder some-branch` creates one.
+- **Here:** your clone is the main worktree. The Copilot agent worked in a second worktree under
+  `copilot-worktrees/...` on its own branch. Both share the same `.git`, so a commit made in the agent's folder is
+  immediately visible from yours (`git log agent-branch`, `git merge agent-branch`) without any push or fetch.
+- **Rules:**
+  - A branch can be checked out in only one worktree at a time (Git refuses a second one).
+  - `git worktree list` shows them all.
+  - `git worktree remove <path>` deletes one, and `git worktree prune` cleans up entries whose folder is gone.
+  - Untracked files (`.env`, `node_modules`, `data/`) are per folder: each worktree needs its own.
+- **Why it's handy:** review or run a feature branch without stashing your own work, or run a long test suite on
+  one branch while coding on another.
+- **Docs:** [git-worktree](https://git-scm.com/docs/git-worktree).
+
+---
+
+## 6. Next steps / ideas to learn more
+- **Deduplicate runs:** the same key can show up in several reports when more than one player logged it (the
+  resilience calculator already does this; the deaths tab doesn't yet).
+- **Smarter tank rule:** also excuse deaths after a *healer* death, or weight them; make the window a UI setting.
+- **Resilience chart:** plot keys played per level, or progress over the season, e.g. with [Recharts](https://recharts.org/).
+- **Background refresh:** a `@Scheduled` job that pre-fetches the season for known characters, so the Resilience tab
+  is instant.
+- **PostgreSQL + Testcontainers:** swap H2 for Postgres in Compose and run the integration test against a real
+  Postgres with [Testcontainers](https://java.testcontainers.org/).
 - **Sortable columns:** sort the runs table by key level, deaths or date, e.g. with [TanStack Table](https://tanstack.com/table).
 - **Shareable URLs:** put the search, the filter and the page in the URL (`?name=...`) with [TanStack Router](https://tanstack.com/router) or React Router.
 - **More data:** show avoidable damage taken, interrupts, or deaths per dungeon/affix (more GraphQL `table` data types).
 - **Rate-limit awareness:** query `rateLimitData { pointsSpentThisHour limitPerHour }` and expose it in the UI.
   Cap concurrent calls with a `Semaphore`.
-- **Resilience:** retries with backoff via [Spring Retry](https://github.com/spring-projects/spring-retry) or
+- **Fault tolerance:** retries with backoff via [Spring Retry](https://github.com/spring-projects/spring-retry) or
   [Resilience4j](https://resilience4j.readme.io/).
 - **Type-safe GraphQL:** generate Java types from the Warcraft Logs schema (e.g. with DGS codegen).
 - **OpenAPI:** add `springdoc-openapi` and generate the frontend TypeScript client from it.

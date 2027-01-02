@@ -10,6 +10,7 @@ const data: RunsResponse = {
   realm: "tarren-mill",
   region: "eu",
   minKeyLevel: 10,
+  tankDeathWindowMs: 20_000,
   runs: [
     makeRun({ fightId: 1, dungeon: "Timed Key", status: "TIMED", upgrades: 1 }),
     makeRun({ fightId: 2, dungeon: "Depleted Key", status: "DEPLETED", upgrades: 0 }),
@@ -18,7 +19,7 @@ const data: RunsResponse = {
       dungeon: "Abandoned Key",
       status: "INCOMPLETE",
       upgrades: 0,
-      deaths: [{ time: "2:00", offsetMs: 120_000, killingBlow: "Cleave", abilityId: null }],
+      deaths: [{ time: "2:00", offsetMs: 120_000, killingBlow: "Cleave", abilityId: null, afterTankDeath: null }],
     }),
   ],
 }

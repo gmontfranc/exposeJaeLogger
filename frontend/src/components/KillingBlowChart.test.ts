@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { countKillingBlows } from "@/components/KillingBlowChart"
 import type { Death, Run } from "@/lib/api"
 
-const death = (killingBlow: string): Death => ({ time: "0:10", offsetMs: 10_000, killingBlow, abilityId: null })
+const death = (killingBlow: string): Death => ({ time: "0:10", offsetMs: 10_000, killingBlow, abilityId: null, afterTankDeath: null })
 
 const run = (...deaths: Death[]): Run => ({
   reportCode: "r",

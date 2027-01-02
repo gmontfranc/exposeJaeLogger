@@ -6,7 +6,7 @@ import { makeRun } from "@/test/fixtures"
 
 describe("RunsTable", () => {
   it("shows one compact row per run with key, dungeon, time, status, death count and log link", () => {
-    const run = makeRun({ deaths: [{ time: "1:23", offsetMs: 83_000, killingBlow: "Shadow Bolt", abilityId: 1 }] })
+    const run = makeRun({ deaths: [{ time: "1:23", offsetMs: 83_000, killingBlow: "Shadow Bolt", abilityId: 1, afterTankDeath: null }] })
     render(<RunsTable runs={[run]} />)
 
     const row = screen.getByRole("row", { name: /Ara-Kara/ })
@@ -25,8 +25,8 @@ describe("RunsTable", () => {
         runs={[
           makeRun({
             deaths: [
-              { time: "1:23", offsetMs: 83_000, killingBlow: "Shadow Bolt", abilityId: 12345 },
-              { time: "3:20", offsetMs: 200_000, killingBlow: "unknown", abilityId: null },
+              { time: "1:23", offsetMs: 83_000, killingBlow: "Shadow Bolt", abilityId: 12345, afterTankDeath: null },
+              { time: "3:20", offsetMs: 200_000, killingBlow: "unknown", abilityId: null, afterTankDeath: null },
             ],
           }),
         ]}

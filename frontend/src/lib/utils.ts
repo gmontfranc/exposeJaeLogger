@@ -13,3 +13,11 @@ export function formatDuration(ms: number): string {
   const seconds = totalSeconds % 60
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
 }
+
+/** 45_000_000 -> "12h 30m", 1_500_000 -> "25m". */
+export function formatHours(ms: number): string {
+  const totalMinutes = Math.round(ms / 60_000)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  return hours === 0 ? `${minutes}m` : `${hours}h ${minutes.toString().padStart(2, "0")}m`
+}

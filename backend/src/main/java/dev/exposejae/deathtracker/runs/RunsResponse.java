@@ -2,8 +2,13 @@ package dev.exposejae.deathtracker.runs;
 
 import java.util.List;
 
-/** JSON returned by {@code GET /api/characters/{region}/{realm}/{name}/runs}. */
-public record RunsResponse(String character, String realm, String region, int minKeyLevel, List<Run> runs) {
+/**
+ * JSON returned by {@code GET /api/characters/{region}/{realm}/{name}/runs}.
+ *
+ * @param tankDeathWindowMs deaths this soon after a tank death are flagged with {@link Death#afterTankDeath()}
+ */
+public record RunsResponse(String character, String realm, String region, int minKeyLevel, long tankDeathWindowMs,
+                           List<Run> runs) {
 
     /**
      * One Mythic+ run the character took part in.
@@ -28,11 +33,19 @@ public record RunsResponse(String character, String realm, String region, int mi
     }
 
     /**
-     * @param time        "m:ss" into the run
-     * @param offsetMs    milliseconds into the run
-     * @param killingBlow ability name, or "unknown"
-     * @param abilityId   spell id of the killing blow, if known
+     * @param time           "m:ss" into the run
+     * @param offsetMs       milliseconds into the run
+     * @param killingBlow    ability name, or "unknown"
+     * @param abilityId      spell id of the killing blow, if known
+     * @param afterTankDeath the tank death shortly before this one, if any: such deaths are not the player's fault
      */
-    public record Death(String time, long offsetMs, String killingBlow, Integer abilityId) {
+    public record Death(String time, long offsetMs, String killingBlow, Integer abilityId, TankDeath afterTankDeath) {
+    }
+
+    /**
+     * @param tank name of the tank who died
+     * @param time "m:ss" into the run
+     */
+    public record TankDeath(String tank, String time) {
     }
 }

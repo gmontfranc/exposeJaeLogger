@@ -13,6 +13,15 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  datasource:
+    # Embedded H2 database in a file: survives restarts, no database server to run.
+    # DATA_DIR is /data in Docker (a named volume), ./data (git-ignored) when run locally.
+    url: jdbc:h2:file:${DATA_DIR:./data}/death-tracker
+    username: sa
+    password: ""
+  flyway:
+    # Flyway runs src/main/resources/db/migration/V*__*.sql in order on startup (enabled by default).
+    enabled: true
   security:
     oauth2:
       client:
@@ -30,6 +39,15 @@ spring:
 wcl:
   api-url: ${WCL_API_URL:https://www.warcraftlogs.com/api/v2/client}
   registration-id: wcl
+  # A player death within this window after a tank death is flagged as "after tank death".
+  tank-death-window: 20s
+  season:
+    # Warcraft Logs zone of the current Mythic+ season. Leave empty to auto-detect the newest "Mythic+" zone.
+    zone-id: ${WCL_SEASON_ZONE_ID:}
+    # Optional first day of the season (yyyy-MM-dd): older reports are not scanned.
+    start: ${WCL_SEASON_START:}
+    # Safety net: never read more than this many recent reports for the resilience tab.
+    max-reports: 300
 
 management:
   endpoints:
