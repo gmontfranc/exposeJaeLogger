@@ -48,6 +48,8 @@ wcl:
     start: ${WCL_SEASON_START:}
     # Safety net: never read more than this many recent reports for the resilience tab.
     max-reports: 300
+    # "Days played" start at this hour (user time zone), so a session running past midnight counts as one day.
+    day-start-hour: ${WCL_SEASON_DAY_START_HOUR:6}
 
 management:
   endpoints:

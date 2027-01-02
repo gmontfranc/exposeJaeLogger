@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query"
-import { ApiError, fetchResilience, toRealmSlug, type CharacterParams } from "@/lib/api"
+import { fetchResilience, toRealmSlug, type CharacterParams, type ResilienceResponse } from "@/lib/api"
+import { useStoredThenLive } from "@/hooks/useStoredThenLive"
 
-/** The user's IANA time zone, so that "days played" follows their own midnight. */
+/** The user's IANA time zone, so that "days played" follows their own clock. */
 export const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
 
 /**
@@ -15,12 +15,10 @@ export function useResilience(params: CharacterParams | null, enabled: boolean) 
     realm: toRealmSlug(params.realm),
     region: params.region,
   }
-  return useQuery({
+  return useStoredThenLive<ResilienceResponse>({
     queryKey: ["resilience", character, userTimeZone],
-    queryFn: ({ signal }) => fetchResilience(character!, userTimeZone, signal),
+    fetcher: (options) => fetchResilience(character!, userTimeZone, options),
     enabled: enabled && character !== null,
     staleTime: 10 * 60 * 1000,
-    retry: (failureCount, error) =>
-      !(error instanceof ApiError && error.status < 500) && failureCount < 2,
   })
 }

@@ -10,8 +10,6 @@ import java.util.stream.IntStream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.exposejae.deathtracker.config.CacheConfig;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.graphql.ResponseError;
 import org.springframework.graphql.client.ClientGraphQlResponse;
 import org.springframework.graphql.client.ClientResponseField;
@@ -29,6 +27,7 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
 
     static final String RECENT_REPORTS_QUERY = """
             query RecentReportList($name: String!, $realm: String!, $region: String!, $limit: Int!, $page: Int!) {
+              rateLimitData { limitPerHour pointsSpentThisHour pointsResetIn }
               characterData {
                 character(name: $name, serverSlug: $realm, serverRegion: $region) {
                   recentReports(limit: $limit, page: $page) {
@@ -53,16 +52,25 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
 
     static final String ZONES_QUERY = """
             query SeasonZones {
+              rateLimitData { limitPerHour pointsSpentThisHour pointsResetIn }
               worldData { zones { id name frozen encounters { id name } } }
             }
             """;
 
+    /** Asked for in every query: tells us the remaining point budget at no extra request. */
+    static final String RATE_LIMIT_FIELD = "  rateLimitData { limitPerHour pointsSpentThisHour pointsResetIn }\n";
+
+    static final String RATE_LIMIT_QUERY = "query RateLimit {\n" + RATE_LIMIT_FIELD + "}\n";
+
     private final GraphQlClient graphQlClient;
     private final ObjectMapper objectMapper;
+    private final RateLimitTracker rateLimitTracker;
 
-    public GraphQlWarcraftLogsClient(GraphQlClient graphQlClient, ObjectMapper objectMapper) {
+    public GraphQlWarcraftLogsClient(GraphQlClient graphQlClient, ObjectMapper objectMapper,
+                                     RateLimitTracker rateLimitTracker) {
         this.graphQlClient = graphQlClient;
         this.objectMapper = objectMapper;
+        this.rateLimitTracker = rateLimitTracker;
     }
 
     @Override
@@ -74,6 +82,7 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
                 .variable("limit", limit)
                 .variable("page", page)
                 .executeSync();
+        trackRateLimit(response);
 
         if (response.field("characterData.character").getValue() == null) {
             failOnErrors(response.getErrors());
@@ -97,6 +106,7 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
             request = request.variable("c" + i, codes.get(i));
         }
         ClientGraphQlResponse response = request.executeSync();
+        trackRateLimit(response);
 
         if (response.field("reportData").getValue() == null) {
             failOnErrors(response.getErrors());
@@ -115,7 +125,7 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
                 .collect(Collectors.joining(", "));
         String aliases = IntStream.range(0, count).mapToObj(i -> "    r" + i + ": report(code: $c" + i + ") { ...ReportFields }")
                 .collect(Collectors.joining("\n"));
-        return "query ReportDetails(" + variables + ") {\n  reportData {\n" + aliases + "\n  }\n}\n"
+        return "query ReportDetails(" + variables + ") {\n" + RATE_LIMIT_FIELD + "  reportData {\n" + aliases + "\n  }\n}\n"
                 + REPORT_FIELDS_FRAGMENT;
     }
 
@@ -127,6 +137,7 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
         ClientGraphQlResponse response = graphQlClient.document(fightDeathsQuery(fightIds))
                 .variable("code", reportCode)
                 .executeSync();
+        trackRateLimit(response);
 
         ClientResponseField field = response.field("reportData.report");
         if (field.getValue() == null) {
@@ -155,7 +166,7 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
                 .map(id -> "      d%1$d: table(dataType: Deaths, fightIDs: [%1$d])\n      p%1$d: playerDetails(fightIDs: [%1$d])"
                         .formatted(id))
                 .collect(Collectors.joining("\n"));
-        return "query FightDeaths($code: String!) {\n  reportData {\n    report(code: $code) {\n" + fields
+        return "query FightDeaths($code: String!) {\n" + RATE_LIMIT_FIELD + "  reportData {\n    report(code: $code) {\n" + fields
                 + "\n    }\n  }\n}\n";
     }
 
@@ -175,15 +186,33 @@ public class GraphQlWarcraftLogsClient implements WarcraftLogsClient {
     }
 
     @Override
-    @Cacheable(cacheNames = CacheConfig.ZONES)
     public List<WclModel.Zone> zones() {
         ClientGraphQlResponse response = graphQlClient.document(ZONES_QUERY).executeSync();
+        trackRateLimit(response);
         ClientResponseField field = response.field("worldData.zones");
         if (field.getValue() == null) {
             failOnErrors(response.getErrors());
             return List.of();
         }
         return field.toEntityList(WclModel.Zone.class);
+    }
+
+    @Override
+    public WclModel.RateLimitData rateLimit() {
+        ClientGraphQlResponse response = graphQlClient.document(RATE_LIMIT_QUERY).executeSync();
+        trackRateLimit(response);
+        ClientResponseField field = response.field("rateLimitData");
+        if (field.getValue() == null) {
+            failOnErrors(response.getErrors());
+            return null;
+        }
+        return field.toEntity(WclModel.RateLimitData.class);
+    }
+
+    private void trackRateLimit(ClientGraphQlResponse response) {
+        if (response.field("rateLimitData").getValue() != null) {
+            rateLimitTracker.record(response.field("rateLimitData").toEntity(WclModel.RateLimitData.class));
+        }
     }
 
     private static void failOnErrors(List<ResponseError> errors) {

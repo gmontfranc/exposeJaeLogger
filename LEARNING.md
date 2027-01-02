@@ -262,7 +262,7 @@ flowchart LR
     the calendar days for comparison.
   The two-week vacation example from the question: 21 calendar days, but maybe 3 days played.
 - **Algorithm:** [`ResilienceCalculator`](backend/src/main/java/dev/exposejae/deathtracker/resilience/ResilienceCalculator.java)
-  is a pure static function: `compute(dungeons, keys, zone)`. It deduplicates keys logged by several group members
+  is a pure static function: `compute(dungeons, keys, zone, dayStartHour)`. It deduplicates keys logged by several group members
   (same dungeon and level, starting within 2 minutes), takes the best timed level per dungeon (resilience = the
   minimum of those), then walks the keys in time order for each level.
 - **The season:** [`ResilienceService`](backend/src/main/java/dev/exposejae/deathtracker/resilience/ResilienceService.java)
@@ -275,6 +275,46 @@ flowchart LR
 - **Time zones:** `ZoneId.of(timeZone)` validates the parameter (an unknown id → `400`), and
   `Instant.ofEpochMilli(t).atZone(zone).toLocalDate()` gives the local day of a key.
   **Docs:** [java.time](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/package-summary.html).
+- **A day starts at 06:00, not midnight:** a session from 22:00 to 01:30 is *one* evening of play, but two calendar
+  dates. `ResilienceCalculator.day(t, zone, dayStartHour)` shifts the time back by `dayStartHour` hours before taking
+  the date (`atZone(zone).minusHours(6).toLocalDate()`), so 01:30 on the 2nd belongs to "the 1st". It's a config value
+  (`WCL_SEASON_DAY_START_HOUR`, default 6) sent back in the response so the UI can explain it. The same trick is used by
+  games for "daily" resets.
+
+### 2.16 Graceful degradation: stored data when Warcraft Logs says no
+- **The problem:** Warcraft Logs limits API points per hour. Once they are used up every call answers `429`, and the
+  app used to show only "rate limit reached" even though most of the data was already in the database.
+- **`FetchContext`** ([`reports/FetchContext.java`](backend/src/main/java/dev/exposejae/deathtracker/reports/FetchContext.java))
+  travels through one request and remembers how it went:
+  - `live()` may call Warcraft Logs; `storedOnly()` never does (the `storedOnly=true` query parameter);
+  - `attempt(() -> ...)` runs an upstream call; on a rate limit or upstream error it records the failure and returns
+    nothing, so the rest of the request continues **offline** (no point hammering an API that just said no);
+  - `skippedReport()` / `skippedRuns()` count what could not be loaded;
+  - `notice()` turns all that into a [`DataNotice`](backend/src/main/java/dev/exposejae/deathtracker/reports/DataNotice.java)
+    added to the response, and `nothingStored()` is the exception to throw when there is nothing at all to show.
+- **Error detection by cause chain:** the 429 arrives wrapped in other exceptions, so `FetchContext.isRateLimited`
+  walks `getCause()` looking for `HttpClientErrorException.TooManyRequests`. Business errors ("character not found")
+  are *not* upstream failures and still propagate.
+- **What gets stored for this:** besides reports and deaths, the last **report list** of each character and the
+  season's **zones** go into a small key/value `snapshot` table (Flyway
+  [`V2__snapshots.sql`](backend/src/main/resources/db/migration/V2__snapshots.sql)), as JSON written by Jackson and read
+  back with a `TypeReference` (needed for generic types like `List<Zone>`, erased at runtime). H2's
+  `MERGE INTO ... KEY (...)` is an "upsert".
+- **Merging lists:** `ReportList.extendWith(older)` keeps the fresh list and appends stored reports it doesn't have,
+  so asking for 10 reports doesn't forget the 25 stored earlier.
+- **Tests:** `ApiIntegrationTest` makes WireMock answer `429` to everything (a stub with a higher priority) and checks
+  that stored data is served with the notice, that the error only appears when nothing is stored, and that
+  `storedOnly` never reaches WireMock. **Pattern names:** graceful degradation, [circuit breaker](https://martinfowler.com/bliki/CircuitBreaker.html) (a fuller version of the same idea).
+
+### 2.17 Piggybacking: the API budget for (almost) free
+- Warcraft Logs exposes `rateLimitData { limitPerHour pointsSpentThisHour pointsResetIn }` on the root `Query`.
+  Instead of a separate request, **every** query the client sends also asks for it (one more field in the same
+  GraphQL document, see `GraphQlWarcraftLogsClient`), and [`RateLimitTracker`](backend/src/main/java/dev/exposejae/deathtracker/wcl/RateLimitTracker.java)
+  keeps the latest value. `pointsResetIn` (seconds) is turned into an absolute `resetsAt` so it doesn't get stale.
+- [`RateLimitController`](backend/src/main/java/dev/exposejae/deathtracker/web/RateLimitController.java) serves it at
+  `GET /api/rate-limit`; only if the last value is older than 5 minutes does it ask Warcraft Logs directly
+  (`synchronized`, so ten browser tabs don't make ten calls). `204 No Content` means "unknown".
+- This is GraphQL's strength: the client decides the shape of the answer, so extra data can ride along.
 
 ---
 
@@ -418,7 +458,42 @@ dense **table with expandable rows**, **paginated** 10 per page, with an **All /
 - **Render props:** `QueryState` in `App.tsx` takes `children: (data) => ReactNode`, so loading and error handling is
   written once for both tabs and the child only renders when `data` is there (with the right type).
 - **`Intl`:** `Intl.DateTimeFormat().resolvedOptions().timeZone` gives the browser's IANA time zone, sent to the
-  backend so "days played" uses your midnight and not the server's.
+  backend so "days played" uses your clock and not the server's.
+
+### 3.10 Stale-while-revalidate, recent players and the budget indicator
+- **Stale-while-revalidate (SWR):** show what you have *now*, refresh in the background, swap in the new data.
+  [`useStoredThenLive`](frontend/src/hooks/useStoredThenLive.ts) does it with **two queries**:
+  1. `[...key, "stored"]` calls the API with `storedOnly=true`: the backend answers from its database in milliseconds;
+  2. `key` is the live request, which may take seconds (new reports to download) or fail (rate limit).
+  It returns `data = live ?? stored`, `isRefreshing` (data shown, live request running) and `refreshError` (live failed
+  but stored data is shown), and only reports an error when there is nothing to show. `useRuns` and `useResilience`
+  are now thin wrappers around it. TanStack Query's own `staleTime` is SWR *within* the browser; this extends it to the
+  server's database. **Docs:** [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861), [TanStack Query caching](https://tanstack.com/query/latest/docs/framework/react/guides/caching).
+- **`isPlaceholderData`:** with `keepPreviousData`, a new query key first shows the *previous* key's data. Useful
+  when only a filter changed, but it must not pass for the new character's data (see the comment in the hook).
+- **"New" runs without reloading:** [`useNewRuns`](frontend/src/hooks/useNewRuns.ts) remembers, in a `useRef`, the
+  newest run start it has shown for the current search. When the live answer arrives, runs newer than that are
+  highlighted in [`RunsTable`](frontend/src/components/RunsTable.tsx) and counted in a "N new" badge. React's
+  reconciliation (the `key` of each row) keeps the existing rows, and the table's page/expanded state, as they are:
+  only the new rows are inserted, at the top because runs are sorted newest first.
+  - `useRef` vs `useState`: a ref holds a value across renders **without** causing a re-render when it changes.
+- **Graceful degradation in the UI:** [`DataStatus`](frontend/src/components/DataStatus.tsx) shows "checking Warcraft
+  Logs…" while refreshing, or an amber notice (with `role="status"` for screen readers) when the data is stored-only
+  because of a rate limit.
+- **Lifting state up:** the search form's values moved from `SearchForm` to `App`, so the
+  [`RecentPlayers`](frontend/src/components/RecentPlayers.tsx) chips can fill the form and start a search. This is the
+  React answer to "two siblings need the same state": it lives in their closest common parent, passed down as props.
+- **`localStorage`:** recent players and the last search survive reloads via
+  [`useLocalStorage`](frontend/src/hooks/useLocalStorage.ts) (now also for arrays). A character is added only once
+  something was found for it, so typos don't pollute the list. Pure helpers (`addRecentPlayer`: dedupe, most recent
+  first, at most 8) are easy to unit test. **Docs:** [MDN Web Storage](https://developer.mozilla.org/en-US/docs/Web/API/Web_Storage_API).
+- **Budget indicator:** [`ApiBudget`](frontend/src/components/ApiBudget.tsx) polls `/api/rate-limit` with
+  `refetchInterval` (5 min), and `App` calls `queryClient.invalidateQueries(["rateLimit"])` when a live request ends,
+  since it just updated the numbers. The countdown is a tiny `useNow` hook: `setInterval` in a `useEffect` whose
+  cleanup clears it (otherwise timers leak when the component unmounts).
+- **Testing hooks:** `renderHook` with a `QueryClientProvider` wrapper and a hand-made "deferred" promise lets
+  [`useStoredThenLive.test.tsx`](frontend/src/hooks/useStoredThenLive.test.tsx) check the in-between state (stored data
+  shown, live still loading) before resolving the live answer.
 
 ---
 
@@ -461,15 +536,15 @@ dense **table with expandable rows**, **paginated** 10 per page, with an **All /
   resilience calculator already does this; the deaths tab doesn't yet).
 - **Smarter tank rule:** also excuse deaths after a *healer* death, or weight them; make the window a UI setting.
 - **Resilience chart:** plot keys played per level, or progress over the season, e.g. with [Recharts](https://recharts.org/).
-- **Background refresh:** a `@Scheduled` job that pre-fetches the season for known characters, so the Resilience tab
-  is instant.
+- **Background refresh:** a `@Scheduled` job that pre-fetches the season for recently searched characters, so the
+  Resilience tab is instant. Or push new runs to the browser with Server-Sent Events instead of refetching.
 - **PostgreSQL + Testcontainers:** swap H2 for Postgres in Compose and run the integration test against a real
   Postgres with [Testcontainers](https://java.testcontainers.org/).
 - **Sortable columns:** sort the runs table by key level, deaths or date, e.g. with [TanStack Table](https://tanstack.com/table).
 - **Shareable URLs:** put the search, the filter and the page in the URL (`?name=...`) with [TanStack Router](https://tanstack.com/router) or React Router.
 - **More data:** show avoidable damage taken, interrupts, or deaths per dungeon/affix (more GraphQL `table` data types).
-- **Rate-limit awareness:** query `rateLimitData { pointsSpentThisHour limitPerHour }` and expose it in the UI.
-  Cap concurrent calls with a `Semaphore`.
+- **Rate-limit awareness:** cap concurrent calls with a `Semaphore`, or skip expensive refreshes automatically when
+  the point budget (already shown in the UI) is almost used up.
 - **Fault tolerance:** retries with backoff via [Spring Retry](https://github.com/spring-projects/spring-retry) or
   [Resilience4j](https://resilience4j.readme.io/).
 - **Type-safe GraphQL:** generate Java types from the Warcraft Logs schema (e.g. with DGS codegen).

@@ -29,7 +29,7 @@ class ResilienceCalculatorTest {
                 key(STONEVAULT, 22, at(21, 20), false),
                 key(STONEVAULT, 22, at(21, 21), true));
 
-        ResilienceCalculator.Progress progress = ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC);
+        ResilienceCalculator.Progress progress = ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC, 0);
 
         assertThat(progress.resilience()).isEqualTo(22);
         ResilienceResponse.Level level22 = progress.levels().getLast();
@@ -53,7 +53,7 @@ class ResilienceCalculatorTest {
                 key(ARA_KARA, 12, at(4, 20), true),
                 key(STONEVAULT, 12, at(5, 20), true));
 
-        ResilienceCalculator.Progress progress = ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC);
+        ResilienceCalculator.Progress progress = ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC, 0);
 
         assertThat(progress.resilience()).isEqualTo(12);
         assertThat(progress.levels()).extracting(ResilienceResponse.Level::level).containsExactly(10, 11, 12);
@@ -73,7 +73,7 @@ class ResilienceCalculatorTest {
                 key(STONEVAULT, 14, at(2, 20), true),
                 key(MISTS, 16, at(3, 20), false));
 
-        ResilienceCalculator.Progress progress = ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC);
+        ResilienceCalculator.Progress progress = ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC, 0);
 
         assertThat(progress.resilience()).isNull();
         assertThat(progress.levels()).isEmpty();
@@ -90,7 +90,7 @@ class ResilienceCalculatorTest {
                 new KeyRun(ARA_KARA.id(), 15, at(1, 20) + 30_000, MINUTES_30 - 60_000, true),
                 key(SEASON_OTHER_DUNGEON, 15, at(1, 21), true));
 
-        assertThat(ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC).keysCounted()).isEqualTo(1);
+        assertThat(ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC, 0).keysCounted()).isEqualTo(1);
     }
 
     @Test
@@ -101,9 +101,26 @@ class ResilienceCalculatorTest {
                 new KeyRun(STONEVAULT.id(), 10, at(2, 0) + MINUTES_30, MINUTES_30, true),
                 new KeyRun(MISTS.id(), 10, at(2, 1) + MINUTES_30, MINUTES_30, true));
 
-        assertThat(ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC).levels().getFirst().daysPlayed()).isEqualTo(2);
-        assertThat(ResilienceCalculator.compute(SEASON, keys, ZoneId.of("America/New_York")).levels().getFirst().daysPlayed())
+        assertThat(ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC, 0).levels().getFirst().daysPlayed()).isEqualTo(2);
+        assertThat(ResilienceCalculator.compute(SEASON, keys, ZoneId.of("America/New_York"), 0).levels().getFirst().daysPlayed())
                 .isEqualTo(1);
+    }
+
+    @Test
+    void aSessionPastMidnightCountsAsOneDayWithTheDayBoundary() {
+        // 22:00, 23:30 and 01:00 (next calendar day): with days starting at 06:00 it is one evening.
+        List<KeyRun> keys = List.of(
+                new KeyRun(ARA_KARA.id(), 10, at(1, 22), MINUTES_30, true),
+                new KeyRun(STONEVAULT.id(), 10, at(1, 23) + MINUTES_30, MINUTES_30, true),
+                new KeyRun(MISTS.id(), 10, at(2, 1), MINUTES_30, true));
+
+        ResilienceResponse.Level midnight = ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC, 0).levels().getFirst();
+        ResilienceResponse.Level sixAm = ResilienceCalculator.compute(SEASON, keys, ZoneOffset.UTC, 6).levels().getFirst();
+
+        assertThat(midnight.daysPlayed()).isEqualTo(2);
+        assertThat(midnight.calendarDays()).isEqualTo(2);
+        assertThat(sixAm.daysPlayed()).isEqualTo(1);
+        assertThat(sixAm.calendarDays()).isEqualTo(1);
     }
 
     private static final Encounter SEASON_OTHER_DUNGEON = new Encounter(99, "Not in this season");

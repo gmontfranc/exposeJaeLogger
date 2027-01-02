@@ -31,4 +31,7 @@ public interface WarcraftLogsClient {
 
     /** All rankings zones known to Warcraft Logs (raids and Mythic+ seasons). */
     List<WclModel.Zone> zones();
+
+    /** The API key's point budget for the current hour (a tiny query of its own). */
+    WclModel.RateLimitData rateLimit();
 }

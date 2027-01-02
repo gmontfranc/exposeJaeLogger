@@ -39,7 +39,12 @@ public final class ResilienceCalculator {
                            List<ResilienceResponse.Level> levels, ResilienceResponse.NextLevel nextLevel, int keysCounted) {
     }
 
-    public static Progress compute(List<WclModel.Encounter> dungeons, List<KeyRun> keys, ZoneId zone) {
+    /**
+     * @param dayStartHour hour at which a new day starts in {@code zone} (e.g. 6: a key at 01:00 still belongs to
+     *                     the previous evening), used for daysPlayed and calendarDays
+     */
+    public static Progress compute(List<WclModel.Encounter> dungeons, List<KeyRun> keys, ZoneId zone,
+                                   int dayStartHour) {
         List<KeyRun> runs = dedupe(keys);
         Set<Integer> dungeonIds = dungeons.stream().map(WclModel.Encounter::id).collect(Collectors.toSet());
         runs = runs.stream().filter(run -> dungeonIds.contains(run.encounterId())).toList();
@@ -58,7 +63,7 @@ public final class ResilienceCalculator {
         if (resilience != null) {
             int lowestTimed = runs.stream().filter(KeyRun::timed).mapToInt(KeyRun::level).min().orElseThrow();
             for (int level = lowestTimed; level <= resilience; level++) {
-                levels.add(level(level, runs, dungeonIds, dungeons, zone));
+                levels.add(level(level, runs, dungeonIds, dungeons, zone, dayStartHour));
             }
         }
 
@@ -70,7 +75,8 @@ public final class ResilienceCalculator {
      * after which every dungeon has a timed N+ key, i.e. the latest of the per-dungeon "first timed at N+".
      */
     static ResilienceResponse.Level level(int level, List<KeyRun> runs, Set<Integer> dungeonIds,
-                                          List<WclModel.Encounter> dungeons, ZoneId zone) {
+                                          List<WclModel.Encounter> dungeons, ZoneId zone,
+                                          int dayStartHour) {
         Map<Integer, Integer> firstTimedIndex = new HashMap<>();
         for (int i = 0; i < runs.size(); i++) {
             KeyRun run = runs.get(i);
@@ -83,8 +89,8 @@ public final class ResilienceCalculator {
         List<KeyRun> span = runs.subList(first, last + 1);
 
         KeyRun completing = runs.get(last);
-        LocalDate firstDay = day(runs.get(first).startedAt(), zone);
-        LocalDate lastDay = day(completing.startedAt(), zone);
+        LocalDate firstDay = day(runs.get(first).startedAt(), zone, dayStartHour);
+        LocalDate lastDay = day(completing.startedAt(), zone, dayStartHour);
         String completedWith = dungeons.stream().filter(dungeon -> dungeon.id() == completing.encounterId())
                 .map(WclModel.Encounter::name).findFirst().orElse(null);
 
@@ -96,7 +102,7 @@ public final class ResilienceCalculator {
                 span.size(),
                 (int) span.stream().filter(KeyRun::timed).count(),
                 span.stream().mapToLong(KeyRun::durationMs).sum(),
-                (int) span.stream().map(run -> day(run.startedAt(), zone)).distinct().count(),
+                (int) span.stream().map(run -> day(run.startedAt(), zone, dayStartHour)).distinct().count(),
                 (int) ChronoUnit.DAYS.between(firstDay, lastDay) + 1);
     }
 
@@ -139,7 +145,8 @@ public final class ResilienceCalculator {
         return result;
     }
 
-    private static LocalDate day(long epochMillis, ZoneId zone) {
-        return Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate();
+    /** The "gaming day" of an instant: with dayStartHour 6, Tuesday 01:30 still counts as Monday. */
+    static LocalDate day(long epochMillis, ZoneId zone, int dayStartHour) {
+        return Instant.ofEpochMilli(epochMillis).atZone(zone).minusHours(dayStartHour).toLocalDate();
     }
 }

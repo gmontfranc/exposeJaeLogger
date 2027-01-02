@@ -8,8 +8,11 @@ import java.util.List;
 import java.util.Set;
 
 import dev.exposejae.deathtracker.config.WclProperties;
+import dev.exposejae.deathtracker.reports.DataNotice;
 import dev.exposejae.deathtracker.reports.FakeWarcraftLogsClient;
+import dev.exposejae.deathtracker.reports.FetchContext;
 import dev.exposejae.deathtracker.reports.InMemoryReportStore;
+import dev.exposejae.deathtracker.reports.NoStoredDataException;
 import dev.exposejae.deathtracker.reports.ReportService;
 import dev.exposejae.deathtracker.wcl.CharacterNotFoundException;
 import dev.exposejae.deathtracker.wcl.WclModel.Actor;
@@ -23,12 +26,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.client.HttpClientErrorException;
 
 /** Plain unit test: no Spring context; Warcraft Logs and the database are replaced by in-memory fakes. */
 class DeathTrackerServiceTest {
 
     private static final WclProperties PROPERTIES = new WclProperties("http://localhost", "wcl", Duration.ofSeconds(20),
-            new WclProperties.Season(null, null, 300));
+            new WclProperties.Season(null, null, 300, 6));
 
     private final FakeWarcraftLogsClient client = new FakeWarcraftLogsClient();
     private final InMemoryReportStore store = new InMemoryReportStore();
@@ -48,7 +54,7 @@ class DeathTrackerServiceTest {
                         fight(4, "Trash", null, List.of(5))),           // not a keystone
                 new Actor(5, "Jae", "Tarren Mill"), new Actor(6, "Other", "Tarren Mill")));
 
-        RunsResponse response = service.findRuns("jae", "tarren-mill", "EU", 10, 10);
+        RunsResponse response = service.findRuns("jae", "tarren-mill", "EU", 10, 10, FetchContext.live());
 
         assertThat(response.runs()).extracting(RunsResponse.Run::fightId).containsExactly(1);
         RunsResponse.Run run = response.runs().getFirst();
@@ -69,7 +75,7 @@ class DeathTrackerServiceTest {
                 new DeathEntry(6, "Other", 1_000 + 50_000, new KillingBlow("Something", 1)),
                 new DeathEntry(5, "Jae", 1_000 + 83_400, new KillingBlow("Shadow Bolt", 12345))), Set.of()));
 
-        List<RunsResponse.Death> deaths = service.findRuns("Jae", "tarren-mill", "eu", 10, 10)
+        List<RunsResponse.Death> deaths = service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live())
                 .runs().getFirst().deaths();
 
         assertThat(deaths).containsExactly(
@@ -89,7 +95,7 @@ class DeathTrackerServiceTest {
                 new DeathEntry(5, "Jae", 1_000 + 205_000, new KillingBlow("Bolt", 3))),
                 Set.of(6)));
 
-        List<RunsResponse.Death> deaths = service.findRuns("Jae", "tarren-mill", "eu", 10, 10)
+        List<RunsResponse.Death> deaths = service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live())
                 .runs().getFirst().deaths();
 
         assertThat(deaths).extracting(RunsResponse.Death::afterTankDeath).containsExactly(
@@ -103,7 +109,7 @@ class DeathTrackerServiceTest {
         client.addDeaths("rep1", 1, new FightDeaths(List.of(
                 new DeathEntry(5, "Jae", 1_000 + 60_000, null)), Set.of(5)));
 
-        assertThat(service.findRuns("Jae", "tarren-mill", "eu", 10, 10).runs().getFirst().deaths())
+        assertThat(service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live()).runs().getFirst().deaths())
                 .extracting(RunsResponse.Death::afterTankDeath).containsExactly((RunsResponse.TankDeath) null);
     }
 
@@ -122,17 +128,17 @@ class DeathTrackerServiceTest {
                 List.of(fight(1, "A", 12, List.of(5)), fight(2, "B", 12, List.of(5)), fight(3, "C", 12, List.of(5))),
                 new Actor(5, "Jae", null)));
 
-        assertThat(service.findRuns("Jae", "tarren-mill", "eu", 10, 10).runs()).hasSize(3);
+        assertThat(service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live()).runs()).hasSize(3);
         assertThat(client.deathCalls).containsExactly(List.of(1, 2, 3));
     }
 
     @Test
     void storedReportsAndDeathsAreNotFetchedAgainAfterARestart() {
         client.reports.add(report("rep1", 0L, List.of(fight(1, "A", 12, List.of(5))), new Actor(5, "Jae", null)));
-        service.findRuns("Jae", "tarren-mill", "eu", 10, 10);
+        service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live());
 
         // A new service with an empty in-memory cache but the same store, like after a restart.
-        newService(new ConcurrentMapCacheManager()).findRuns("Jae", "tarren-mill", "eu", 10, 10);
+        newService(new ConcurrentMapCacheManager()).findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live());
 
         assertThat(client.listCalls).hasSize(2);
         assertThat(client.reportCalls).hasSize(1);
@@ -142,13 +148,13 @@ class DeathTrackerServiceTest {
     @Test
     void aReportThatGrewSinceIsFetchedAgain() {
         client.reports.add(report("rep1", 0L, List.of(fight(1, "A", 12, List.of(5))), new Actor(5, "Jae", null)));
-        service.findRuns("Jae", "tarren-mill", "eu", 10, 10);
+        service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live());
 
         // Live logging: the report now has a later end time and a new fight.
         client.reports.set(0, new Report("rep1", 0L, 5_000_000L, null,
                 List.of(fight(1, "A", 12, List.of(5)), fight(2, "B", 12, List.of(5))),
                 new MasterData(List.of(new Actor(5, "Jae", null)))));
-        RunsResponse response = newService(new ConcurrentMapCacheManager()).findRuns("Jae", "tarren-mill", "eu", 10, 10);
+        RunsResponse response = newService(new ConcurrentMapCacheManager()).findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live());
 
         assertThat(response.runs()).hasSize(2);
         assertThat(client.reportCalls).hasSize(2);
@@ -156,12 +162,43 @@ class DeathTrackerServiceTest {
     }
 
     @Test
+    void fallsBackToStoredDataWhenRateLimited() {
+        client.reports.add(report("rep1", 0L, List.of(fight(1, "A", 12, List.of(5))), new Actor(5, "Jae", null)));
+        service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live());
+
+        client.reports.addFirst(report("rep2", 10_000_000L, List.of(fight(1, "B", 12, List.of(5))), new Actor(5, "Jae", null)));
+        client.failure = HttpClientErrorException.create(HttpStatus.TOO_MANY_REQUESTS, "Too Many Requests",
+                HttpHeaders.EMPTY, new byte[0], null);
+        RunsResponse response = newService(new ConcurrentMapCacheManager())
+                .findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live());
+
+        assertThat(response.runs()).extracting(RunsResponse.Run::reportCode).containsExactly("rep1");
+        assertThat(response.notice().reason()).isEqualTo(DataNotice.Reason.RATE_LIMITED);
+    }
+
+    @Test
+    void storedOnlyAnswersWithoutCallingWarcraftLogs() {
+        client.reports.add(report("rep1", 0L, List.of(fight(1, "A", 12, List.of(5))), new Actor(5, "Jae", null)));
+        assertThatThrownBy(() -> service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.storedOnly()))
+                .isInstanceOf(NoStoredDataException.class);
+
+        service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live());
+        int calls = client.totalCalls();
+        RunsResponse response = newService(new ConcurrentMapCacheManager())
+                .findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.storedOnly());
+
+        assertThat(response.runs()).hasSize(1);
+        assertThat(response.notice().reason()).isEqualTo(DataNotice.Reason.STORED_ONLY);
+        assertThat(client.totalCalls()).isEqualTo(calls);
+    }
+
+    @Test
     void reusesTheCachedReportListForSmallerRequests() {
         client.reports.add(report("rep1", 0L, List.of(fight(1, "A", 12, List.of(5))), new Actor(5, "Jae", null)));
 
-        service.findRuns("Jae", "tarren-mill", "eu", 10, 25);
-        service.findRuns("Jae", "tarren-mill", "eu", 10, 5);
-        service.findRuns("Jae", "tarren-mill", "eu", 2, 25);
+        service.findRuns("Jae", "tarren-mill", "eu", 10, 25, FetchContext.live());
+        service.findRuns("Jae", "tarren-mill", "eu", 10, 5, FetchContext.live());
+        service.findRuns("Jae", "tarren-mill", "eu", 2, 25, FetchContext.live());
 
         assertThat(client.listCalls).containsExactly("limit=25,page=1");
     }
@@ -170,7 +207,7 @@ class DeathTrackerServiceTest {
     void returnsEmptyDeathListForCleanRuns() {
         client.reports.add(report("rep1", 0L, List.of(fight(1, "Ara-Kara", 12, List.of(5))), new Actor(5, "Jae", "")));
 
-        assertThat(service.findRuns("Jae", "tarren-mill", "eu", 10, 10).runs().getFirst().deaths()).isEmpty();
+        assertThat(service.findRuns("Jae", "tarren-mill", "eu", 10, 10, FetchContext.live()).runs().getFirst().deaths()).isEmpty();
     }
 
     @Test
@@ -186,7 +223,7 @@ class DeathTrackerServiceTest {
         client.reports.add(report("old", 1_000_000L, List.of(fight(1, "A", 10, List.of(5))), new Actor(5, "Jae", null)));
         client.reports.add(report("new", 9_000_000L, List.of(fight(1, "B", 10, List.of(5))), new Actor(5, "Jae", null)));
 
-        assertThat(service.findRuns("Jae", "tarren-mill", "eu", 2, 10).runs())
+        assertThat(service.findRuns("Jae", "tarren-mill", "eu", 2, 10, FetchContext.live()).runs())
                 .extracting(RunsResponse.Run::reportCode)
                 .containsExactly("new", "old");
     }
@@ -195,7 +232,7 @@ class DeathTrackerServiceTest {
     void propagatesCharacterNotFound() {
         client.notFound = true;
 
-        assertThatThrownBy(() -> service.findRuns("Nobody", "tarren-mill", "eu", 10, 10))
+        assertThatThrownBy(() -> service.findRuns("Nobody", "tarren-mill", "eu", 10, 10, FetchContext.live()))
                 .isInstanceOf(CharacterNotFoundException.class);
     }
 

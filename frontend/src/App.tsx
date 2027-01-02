@@ -1,14 +1,20 @@
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import { Mountain, Skull, TriangleAlert } from "lucide-react"
+import { ApiBudget, RATE_LIMIT_QUERY_KEY } from "@/components/ApiBudget"
+import { DataStatus } from "@/components/DataStatus"
+import { addRecentPlayer, RecentPlayers, sameCharacter } from "@/components/RecentPlayers"
 import { ResilienceView } from "@/components/ResilienceView"
 import { RunsResults } from "@/components/RunsResults"
-import { SearchForm } from "@/components/SearchForm"
+import { SEARCH_DEFAULTS, SearchForm } from "@/components/SearchForm"
 import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, tabPanelProps } from "@/components/ui/tabs"
+import { useLocalStorage } from "@/hooks/useLocalStorage"
+import { useNewRuns } from "@/hooks/useNewRuns"
 import { useResilience } from "@/hooks/useResilience"
 import { useRuns } from "@/hooks/useRuns"
-import type { SearchParams } from "@/lib/api"
+import type { CharacterParams, DataNotice, SearchParams } from "@/lib/api"
 
 type Tab = "deaths" | "resilience"
 
@@ -32,28 +38,67 @@ const TABS = [
 ] satisfies { value: Tab; label: ReactNode }[]
 
 export default function App() {
+  const [form, setForm] = useLocalStorage<SearchParams>("death-tracker:last-search", SEARCH_DEFAULTS)
+  const [recentPlayers, setRecentPlayers] = useLocalStorage<CharacterParams[]>("death-tracker:recent-players", [])
   const [params, setParams] = useState<SearchParams | null>(null)
   const [tab, setTab] = useState<Tab>("deaths")
   // Each query only runs while its tab is open; TanStack Query keeps the other tab's data cached.
   const runsQuery = useRuns(params, tab === "deaths")
   const resilienceQuery = useResilience(params, tab === "resilience")
-  const isLoading = tab === "deaths" ? runsQuery.isFetching : resilienceQuery.isFetching
+  const activeQuery = tab === "deaths" ? runsQuery : resilienceQuery
+  const newRunKeys = useNewRuns(runsQuery.data)
+  const queryClient = useQueryClient()
+
+  // A character becomes "recent" once something was found for it (not on typos that 404).
+  // (liveData/storedData, not data: data may still be the previous character's placeholder.)
+  const foundSomething = (activeQuery.liveData ?? activeQuery.storedData) !== undefined
+  useEffect(() => {
+    if (params !== null && foundSomething) {
+      setRecentPlayers((players) => addRecentPlayer(players, params))
+    }
+  }, [params, foundSomething, setRecentPlayers])
+
+  // Every live request tells the backend the new point budget: refresh the indicator when one finishes.
+  const anyLiveFetch = runsQuery.isFetching || resilienceQuery.isFetching
+  useEffect(() => {
+    if (!anyLiveFetch) void queryClient.invalidateQueries({ queryKey: RATE_LIMIT_QUERY_KEY })
+  }, [anyLiveFetch, queryClient])
+
+  function showPlayer(player: CharacterParams) {
+    const next = { ...form, ...player }
+    setForm(next)
+    setParams(next)
+  }
 
   return (
     <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--color-muted)_0%,_transparent_60%)]">
       <main className="mx-auto grid max-w-5xl gap-8 px-4 py-10">
         <header className="grid gap-2">
-          <h1 className="flex items-center gap-3 text-3xl font-bold tracking-tight">
-            <Skull className="size-8 text-primary" aria-hidden /> M+ Death Tracker
-          </h1>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="flex items-center gap-3 text-3xl font-bold tracking-tight">
+              <Skull className="size-8 text-primary" aria-hidden /> M+ Death Tracker
+            </h1>
+            <ApiBudget />
+          </div>
           <p className="text-muted-foreground">
             See where and how a character died in their recent Mythic+ keys, straight from Warcraft Logs.
           </p>
         </header>
 
         <Card>
-          <CardContent className="pt-5">
-            <SearchForm onSearch={setParams} isLoading={isLoading} />
+          <CardContent className="grid gap-4 pt-5">
+            <SearchForm
+              form={form}
+              onFormChange={setForm}
+              onSearch={setParams}
+              isLoading={activeQuery.isFetching && !activeQuery.isRefreshing}
+            />
+            <RecentPlayers
+              players={recentPlayers}
+              current={params}
+              onSelect={showPlayer}
+              onRemove={(player) => setRecentPlayers((players) => players.filter((p) => !sameCharacter(p, player)))}
+            />
           </CardContent>
         </Card>
 
@@ -74,7 +119,7 @@ export default function App() {
                       No Mythic+ runs at +{params.minKeyLevel} or higher in the last {params.limit} reports.
                     </p>
                   ) : (
-                    <RunsResults data={data} />
+                    <RunsResults data={data} newRunKeys={newRunKeys} />
                   )
                 }
               </QueryState>
@@ -95,9 +140,11 @@ interface QueryLike<T> {
   isError: boolean
   error: Error | null
   data: T | undefined
+  isRefreshing: boolean
+  refreshError: Error | null
 }
 
-function QueryState<T>({
+function QueryState<T extends { notice: DataNotice | null }>({
   query,
   loadingHint,
   children,
@@ -129,5 +176,10 @@ function QueryState<T>({
     )
   }
 
-  return children(query.data)
+  return (
+    <div className="grid gap-4">
+      <DataStatus notice={query.data.notice} isRefreshing={query.isRefreshing} refreshError={query.refreshError} />
+      {children(query.data)}
+    </div>
+  )
 }

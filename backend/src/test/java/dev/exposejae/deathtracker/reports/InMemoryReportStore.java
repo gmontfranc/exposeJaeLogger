@@ -2,7 +2,10 @@ package dev.exposejae.deathtracker.reports;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 import dev.exposejae.deathtracker.wcl.WclModel;
@@ -13,6 +16,8 @@ public class InMemoryReportStore implements ReportStore {
     private final Map<String, WclModel.Report> reports = new ConcurrentHashMap<>();
     private final Map<String, Long> deathsEndTime = new ConcurrentHashMap<>();
     private final Map<String, WclModel.FightDeaths> deaths = new ConcurrentHashMap<>();
+    private final Map<String, ReportList> reportLists = new ConcurrentHashMap<>();
+    private volatile List<WclModel.Zone> zones;
 
     @Override
     public Map<String, WclModel.Report> findReports(Collection<String> codes) {
@@ -31,12 +36,12 @@ public class InMemoryReportStore implements ReportStore {
     }
 
     @Override
-    public Map<Integer, WclModel.FightDeaths> findFightDeaths(String reportCode, long reportEndTime,
+    public Map<Integer, WclModel.FightDeaths> findFightDeaths(String reportCode, Long reportEndTime,
                                                              Collection<Integer> fightIds) {
         Map<Integer, WclModel.FightDeaths> result = new HashMap<>();
         fightIds.forEach(id -> {
             String key = reportCode + "#" + id;
-            if (deaths.containsKey(key) && deathsEndTime.get(key) == reportEndTime) {
+            if (deaths.containsKey(key) && (reportEndTime == null || Objects.equals(deathsEndTime.get(key), reportEndTime))) {
                 result.put(id, deaths.get(key));
             }
         });
@@ -49,5 +54,25 @@ public class InMemoryReportStore implements ReportStore {
             deaths.put(reportCode + "#" + id, fightDeaths);
             deathsEndTime.put(reportCode + "#" + id, reportEndTime);
         });
+    }
+
+    @Override
+    public Optional<ReportList> findReportList(String characterKey) {
+        return Optional.ofNullable(reportLists.get(characterKey));
+    }
+
+    @Override
+    public void saveReportList(String characterKey, ReportList reports) {
+        reportLists.put(characterKey, reports);
+    }
+
+    @Override
+    public Optional<List<WclModel.Zone>> findZones() {
+        return Optional.ofNullable(zones);
+    }
+
+    @Override
+    public void saveZones(List<WclModel.Zone> zones) {
+        this.zones = zones;
     }
 }

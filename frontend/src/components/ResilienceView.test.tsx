@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
-import { ResilienceView } from "@/components/ResilienceView"
+import { limitingDungeons, ResilienceView } from "@/components/ResilienceView"
 import type { ResilienceResponse } from "@/lib/api"
 
 const data: ResilienceResponse = {
@@ -9,6 +9,7 @@ const data: ResilienceResponse = {
   region: "eu",
   season: { zoneId: 45, name: "Mythic+ Season 3" },
   timeZone: "Europe/Paris",
+  dayStartHour: 6,
   resilience: 12,
   dungeons: [
     { encounterId: 1, name: "Ara-Kara", bestTimedLevel: 14 },
@@ -31,6 +32,7 @@ const data: ResilienceResponse = {
   reportsScanned: 40,
   keysCounted: 57,
   truncated: true,
+  notice: null,
 }
 
 describe("ResilienceView", () => {
@@ -39,6 +41,7 @@ describe("ResilienceView", () => {
 
     expect(screen.getByText("Resilience +12")).toBeInTheDocument()
     expect(screen.getByText(/only logged keys are counted/i)).toHaveTextContent("Europe/Paris")
+    expect(screen.getByText(/only logged keys are counted/i)).toHaveTextContent("start at 06:00")
     expect(screen.getByText(/report limit was reached/i)).toBeInTheDocument()
 
     const row = screen.getByRole("row", { name: /\+12/ })
@@ -67,5 +70,23 @@ describe("ResilienceView", () => {
     expect(screen.getByText("No resilience yet")).toBeInTheDocument()
     expect(screen.getByText("never timed")).toBeInTheDocument()
     expect(screen.queryByText(/report limit was reached/i)).not.toBeInTheDocument()
+  })
+
+  it("highlights the dungeons with the lowest highest timed level", () => {
+    render(<ResilienceView data={data} />)
+
+    expect(screen.getByText("Highest timed level per dungeon")).toBeInTheDocument()
+    const dungeons = screen.getByRole("list", { name: "Dungeons" })
+    expect(within(dungeons).getByText("The Dawnbreaker").closest("li")).toHaveAttribute("data-lowest", "true")
+    expect(within(dungeons).getByText("Ara-Kara").closest("li")).not.toHaveAttribute("data-lowest")
+  })
+})
+
+describe("limitingDungeons", () => {
+  it("picks never-timed dungeons first, and nothing when all are equal", () => {
+    const dungeon = (encounterId: number, bestTimedLevel: number | null) => ({ encounterId, name: "", bestTimedLevel })
+    expect([...limitingDungeons([dungeon(1, 12), dungeon(2, null), dungeon(3, null)])]).toEqual([2, 3])
+    expect([...limitingDungeons([dungeon(1, 12), dungeon(2, 10), dungeon(3, 10)])]).toEqual([2, 3])
+    expect(limitingDungeons([dungeon(1, 12), dungeon(2, 12)]).size).toBe(0)
   })
 })

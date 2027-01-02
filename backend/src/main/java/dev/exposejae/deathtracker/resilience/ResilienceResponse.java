@@ -2,21 +2,27 @@ package dev.exposejae.deathtracker.resilience;
 
 import java.util.List;
 
+import dev.exposejae.deathtracker.reports.DataNotice;
+
 /**
  * JSON returned by {@code GET /api/characters/{region}/{realm}/{name}/resilience}.
  * <p>
  * Resilience N = every dungeon of the season has been timed at keystone level N or higher.
  *
+ * @param dayStartHour   hour (user time) at which a new "day" starts for daysPlayed/calendarDays, so a session
+ *                       that runs past midnight counts as one day
  * @param resilience     highest N reached, or null while some dungeon was never timed
  * @param levels         the effort it took to reach each level, lowest first
  * @param nextLevel      the next level to reach and the dungeons still missing for it
  * @param reportsScanned how many recent reports were read
  * @param keysCounted    distinct keys of the season found in those reports
  * @param truncated      true when the report limit was hit before the start of the season
+ * @param notice         set when (part of) the data comes from storage only, e.g. Warcraft Logs rate limit
  */
 public record ResilienceResponse(String character, String realm, String region, Season season, String timeZone,
-                                 Integer resilience, List<Dungeon> dungeons, List<Level> levels, NextLevel nextLevel,
-                                 int reportsScanned, int keysCounted, boolean truncated) {
+                                 int dayStartHour, Integer resilience, List<Dungeon> dungeons, List<Level> levels,
+                                 NextLevel nextLevel, int reportsScanned, int keysCounted, boolean truncated,
+                                 DataNotice notice) {
 
     public record Season(int zoneId, String name) {
     }
@@ -35,8 +41,8 @@ public record ResilienceResponse(String character, String realm, String region, 
      * @param keysPlayed    keys played in that span (timed or not)
      * @param timedKeys     how many of them were timed
      * @param timeInKeysMs  time spent inside those keys
-     * @param daysPlayed    distinct days with at least one of those keys
-     * @param calendarDays  calendar days from the first to the last of those keys, for comparison
+     * @param daysPlayed    distinct days with at least one of those keys (days start at {@code dayStartHour})
+     * @param calendarDays  days from the first to the last of those keys, for comparison (same day boundary)
      */
     public record Level(int level, long startedAt, long reachedAt, String completedWith, int keysPlayed, int timedKeys,
                        long timeInKeysMs, int daysPlayed, int calendarDays) {

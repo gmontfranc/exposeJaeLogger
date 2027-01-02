@@ -14,13 +14,15 @@ interface RunsTableProps {
   pageSize?: number
   /** Whether deaths right after a tank death count in the "Deaths" column. */
   includeTankDeaths?: boolean
+  /** Runs found by the latest background refresh: highlighted. They are the newest, so on the first page. */
+  newRunKeys?: ReadonlySet<string>
 }
 
 /**
  * One compact row per run; click a row to expand its deaths. Paginated so 50+ runs don't turn into an
  * endless scroll. Parents reset the page (and expanded rows) by changing this component's `key`.
  */
-export function RunsTable({ runs, pageSize = 10, includeTankDeaths = false }: RunsTableProps) {
+export function RunsTable({ runs, pageSize = 10, includeTankDeaths = false, newRunKeys }: RunsTableProps) {
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -69,6 +71,7 @@ export function RunsTable({ runs, pageSize = 10, includeTankDeaths = false }: Ru
             {visibleRuns.map((run) => {
               const key = runKey(run)
               const isOpen = expanded.has(key)
+              const isNew = newRunKeys?.has(key) ?? false
               const detailsId = `run-details-${key}`
               const deathCount = countedDeaths(run, includeTankDeaths).length
               const excusedCount = run.deaths.length - deathCount
@@ -78,7 +81,9 @@ export function RunsTable({ runs, pageSize = 10, includeTankDeaths = false }: Ru
                     className={cn(
                       "cursor-pointer border-b transition-colors last:border-b-0 hover:bg-muted/40",
                       isOpen && "bg-muted/30",
+                      isNew && "bg-primary/10 shadow-[inset_3px_0_0_var(--color-primary)]",
                     )}
+                    data-new={isNew || undefined}
                     onClick={() => toggle(key)}
                   >
                     <td className="px-2 py-2 sm:px-3">
@@ -99,7 +104,10 @@ export function RunsTable({ runs, pageSize = 10, includeTankDeaths = false }: Ru
                         />
                       </button>
                     </td>
-                    <td className="px-2 py-2 font-semibold tabular-nums">+{run.keyLevel}</td>
+                    <td className="px-2 py-2 font-semibold tabular-nums">
+                      +{run.keyLevel}
+                      {isNew && <span className="sr-only"> (new)</span>}
+                    </td>
                     <td className="max-w-28 truncate px-2 py-2 font-medium sm:max-w-56" title={run.dungeon}>
                       {run.dungeon}
                     </td>

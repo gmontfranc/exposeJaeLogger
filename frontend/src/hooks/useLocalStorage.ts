@@ -5,7 +5,11 @@ export function useLocalStorage<T extends object>(key: string, initialValue: T) 
   const [value, setValue] = useState<T>(() => {
     try {
       const stored = window.localStorage.getItem(key)
-      return stored === null ? initialValue : ({ ...initialValue, ...JSON.parse(stored) } as T)
+      if (stored === null) return initialValue
+      const parsed: unknown = JSON.parse(stored)
+      // Arrays are taken as stored; objects are merged so fields added in a later version get their default.
+      if (Array.isArray(initialValue)) return (Array.isArray(parsed) ? parsed : initialValue) as T
+      return { ...initialValue, ...(parsed as object) } as T
     } catch {
       return initialValue
     }

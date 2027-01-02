@@ -90,4 +90,9 @@ public final class WclModel {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Encounter(int id, String name) {
     }
+
+    /** {@code rateLimitData}: the API key's hourly point budget; {@code pointsResetIn} is in seconds. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RateLimitData(Integer limitPerHour, Double pointsSpentThisHour, Integer pointsResetIn) {
+    }
 }

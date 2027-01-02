@@ -7,6 +7,7 @@ services:
       WCL_CLIENT_SECRET: ${WCL_CLIENT_SECRET:?Set WCL_CLIENT_SECRET in .env (see .env.example)}
       WCL_SEASON_ZONE_ID: ${WCL_SEASON_ZONE_ID:-}
       WCL_SEASON_START: ${WCL_SEASON_START:-}
+      WCL_SEASON_DAY_START_HOUR: ${WCL_SEASON_DAY_START_HOUR:-6}
       # The H2 database file lives here; the named volume keeps it across container rebuilds.
       DATA_DIR: /data
     volumes:

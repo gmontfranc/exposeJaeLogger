@@ -1,5 +1,6 @@
 package dev.exposejae.deathtracker.runs;
 
+import dev.exposejae.deathtracker.reports.FetchContext;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -13,6 +14,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Constraint annotations directly on parameters trigger Spring MVC's built-in method validation (6.1+):
  * invalid input becomes a 400 ProblemDetail without any extra code.
+ * <p>
+ * {@code storedOnly=true} answers instantly from the database without calling Warcraft Logs; the UI shows that
+ * first and then asks again without it ("stale-while-revalidate").
  */
 @RestController
 @RequestMapping("/api")
@@ -30,7 +34,9 @@ public class RunsController {
             @PathVariable @NotBlank String realm,
             @PathVariable @NotBlank String name,
             @RequestParam(defaultValue = "10") @Min(2) @Max(40) int minKeyLevel,
-            @RequestParam(defaultValue = "10") @Min(1) @Max(25) int limit) {
-        return service.findRuns(name, realm, region, minKeyLevel, limit);
+            @RequestParam(defaultValue = "10") @Min(1) @Max(25) int limit,
+            @RequestParam(defaultValue = "false") boolean storedOnly) {
+        return service.findRuns(name, realm, region, minKeyLevel, limit,
+                storedOnly ? FetchContext.storedOnly() : FetchContext.live());
     }
 }

@@ -4,10 +4,12 @@ import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.exposejae.deathtracker.wcl.WclModel;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -58,18 +60,21 @@ public class JdbcReportStore implements ReportStore {
     }
 
     @Override
-    public Map<Integer, WclModel.FightDeaths> findFightDeaths(String reportCode, long reportEndTime,
+    public Map<Integer, WclModel.FightDeaths> findFightDeaths(String reportCode, Long reportEndTime,
                                                              Collection<Integer> fightIds) {
         if (fightIds.isEmpty()) {
             return Map.of();
         }
-        List<Map.Entry<Integer, WclModel.FightDeaths>> rows = jdbc.sql("""
+        String versionFilter = reportEndTime == null ? "" : " and report_end_time = :endTime";
+        JdbcClient.StatementSpec statement = jdbc.sql("""
                         select fight_id, payload from fight_deaths
-                        where report_code = :code and report_end_time = :endTime and fight_id in (:fightIds)
-                        """)
+                        where report_code = :code and fight_id in (:fightIds)""" + versionFilter)
                 .param("code", reportCode)
-                .param("endTime", reportEndTime)
-                .param("fightIds", fightIds)
+                .param("fightIds", fightIds);
+        if (reportEndTime != null) {
+            statement = statement.param("endTime", reportEndTime);
+        }
+        List<Map.Entry<Integer, WclModel.FightDeaths>> rows = statement
                 .query((rs, rowNum) -> Map.entry(rs.getInt("fight_id"),
                         fromJson(rs.getString("payload"), WclModel.FightDeaths.class)))
                 .list();
@@ -92,6 +97,44 @@ public class JdbcReportStore implements ReportStore {
                 .update());
     }
 
+    @Override
+    public Optional<ReportList> findReportList(String characterKey) {
+        return findSnapshot("reports:" + characterKey, new TypeReference<ReportList>() {
+        });
+    }
+
+    @Override
+    public void saveReportList(String characterKey, ReportList reports) {
+        saveSnapshot("reports:" + characterKey, reports);
+    }
+
+    @Override
+    public Optional<List<WclModel.Zone>> findZones() {
+        return findSnapshot("zones", new TypeReference<List<WclModel.Zone>>() {
+        });
+    }
+
+    @Override
+    public void saveZones(List<WclModel.Zone> zones) {
+        saveSnapshot("zones", zones);
+    }
+
+    private <T> Optional<T> findSnapshot(String key, TypeReference<T> type) {
+        return jdbc.sql("select payload from snapshot where snapshot_key = :key")
+                .param("key", key)
+                .query(String.class)
+                .optional()
+                .map(json -> fromJson(json, type));
+    }
+
+    private void saveSnapshot(String key, Object value) {
+        jdbc.sql("merge into snapshot (snapshot_key, payload, fetched_at) key (snapshot_key) values (:key, :payload, :now)")
+                .param("key", key)
+                .param("payload", toJson(value))
+                .param("now", OffsetDateTime.now())
+                .update();
+    }
+
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
@@ -105,6 +148,15 @@ public class JdbcReportStore implements ReportStore {
             return objectMapper.readValue(json, type);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Could not deserialize " + type.getSimpleName(), e);
+        }
+    }
+
+    /** TypeReference keeps generic types such as {@code List<Zone>} that a plain Class cannot express. */
+    private <T> T fromJson(String json, TypeReference<T> type) {
+        try {
+            return objectMapper.readValue(json, type);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Could not deserialize " + type.getType(), e);
         }
     }
 }

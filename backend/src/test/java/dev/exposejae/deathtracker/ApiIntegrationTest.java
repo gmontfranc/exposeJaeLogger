@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.status;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -69,6 +70,7 @@ class ApiIntegrationTest {
         clearMemoryCaches();
         jdbcClient.sql("delete from fight_deaths").update();
         jdbcClient.sql("delete from report").update();
+        jdbcClient.sql("delete from snapshot").update();
         wireMock.resetAll();
 
         wireMock.stubFor(post(urlEqualTo("/oauth/token")).willReturn(okJson("""
@@ -194,6 +196,69 @@ class ApiIntegrationTest {
     }
 
     @Test
+    void servesStoredDataWhenWarcraftLogsIsRateLimited() throws Exception {
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/runs")).andExpect(status().isOk());
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/resilience")).andExpect(status().isOk());
+        clearMemoryCaches();
+        rateLimitEverything();
+
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/runs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notice.reason").value("RATE_LIMITED"))
+                .andExpect(jsonPath("$.runs.length()").value(1))
+                .andExpect(jsonPath("$.runs[0].deaths.length()").value(2));
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/resilience"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notice.reason").value("RATE_LIMITED"))
+                .andExpect(jsonPath("$.resilience").value(8));
+    }
+
+    @Test
+    void reportsTheRateLimitWhenNothingIsStored() throws Exception {
+        rateLimitEverything();
+
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/runs"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.title").value("Rate limited"));
+    }
+
+    @Test
+    void storedOnlyNeverCallsWarcraftLogs() throws Exception {
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/runs").param("storedOnly", "true"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("No stored data"));
+        assertRequests("RecentReportList", 0);
+
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/runs")).andExpect(status().isOk());
+        clearMemoryCaches();
+        wireMock.resetRequests();
+
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/runs").param("storedOnly", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notice.reason").value("STORED_ONLY"))
+                .andExpect(jsonPath("$.runs[0].deaths.length()").value(2));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/v2/client")));
+    }
+
+    @Test
+    void rateLimitIsPiggybackedOnRegularQueries() throws Exception {
+        stubQuery("RecentReportList", """
+                {"data": {
+                  "rateLimitData": {"limitPerHour": 3600, "pointsSpentThisHour": 123.5, "pointsResetIn": 600},
+                  "characterData": {"character": {"recentReports": {"data": [], "has_more_pages": false}}}
+                }}
+                """);
+        mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/runs")).andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/rate-limit"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.limitPerHour").value(3600))
+                .andExpect(jsonPath("$.pointsSpentThisHour").value(123.5))
+                .andExpect(jsonPath("$.resetsAt").isNumber());
+        assertRequests("RateLimit", 0);
+    }
+
+    @Test
     void rejectsUnknownTimeZone() throws Exception {
         mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/resilience").param("timeZone", "Mars/Olympus"))
                 .andExpect(status().isBadRequest());
@@ -219,6 +284,13 @@ class ApiIntegrationTest {
                 .andExpect(status().isBadRequest());
         mockMvc.perform(get("/api/characters/eu/tarren-mill/Jae/runs").param("limit", "500"))
                 .andExpect(status().isBadRequest());
+    }
+
+    /** Every Warcraft Logs query now answers HTTP 429, like when the hourly point budget is spent. */
+    private static void rateLimitEverything() {
+        wireMock.stubFor(post(urlEqualTo("/api/v2/client"))
+                .atPriority(1)
+                .willReturn(status(429).withBody("Too Many Requests")));
     }
 
     private void clearMemoryCaches() {

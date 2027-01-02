@@ -1,22 +1,22 @@
-import { type FormEvent, type ReactNode } from "react"
+import { type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react"
 import { LoaderCircle, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { useLocalStorage } from "@/hooks/useLocalStorage"
 import { REGIONS, type Region, type SearchParams } from "@/lib/api"
 
-const DEFAULTS: SearchParams = { name: "", realm: "", region: "eu", minKeyLevel: 10, limit: 10 }
+export const SEARCH_DEFAULTS: SearchParams = { name: "", realm: "", region: "eu", minKeyLevel: 10, limit: 10 }
 
 interface SearchFormProps {
+  /** The form values. The state lives in the parent ("lifting state up") so other components can fill the form. */
+  form: SearchParams
+  onFormChange: Dispatch<SetStateAction<SearchParams>>
   onSearch: (params: SearchParams) => void
   isLoading?: boolean
 }
 
-export function SearchForm({ onSearch, isLoading = false }: SearchFormProps) {
-  // Controlled form: React state is the single source of truth for every input value.
-  const [form, setForm] = useLocalStorage<SearchParams>("death-tracker:last-search", DEFAULTS)
-
+// Controlled form: React state is the single source of truth for every input value.
+export function SearchForm({ form, onFormChange: setForm, onSearch, isLoading = false }: SearchFormProps) {
   const update = <K extends keyof SearchParams>(key: K, value: SearchParams[K]) =>
     setForm((previous) => ({ ...previous, [key]: value }))
 

@@ -2,13 +2,16 @@ package dev.exposejae.deathtracker.runs;
 
 import java.util.List;
 
+import dev.exposejae.deathtracker.reports.DataNotice;
+
 /**
  * JSON returned by {@code GET /api/characters/{region}/{realm}/{name}/runs}.
  *
  * @param tankDeathWindowMs deaths this soon after a tank death are flagged with {@link Death#afterTankDeath()}
+ * @param notice            set when (part of) the data comes from storage only, e.g. Warcraft Logs rate limit
  */
 public record RunsResponse(String character, String realm, String region, int minKeyLevel, long tankDeathWindowMs,
-                           List<Run> runs) {
+                           List<Run> runs, DataNotice notice) {
 
     /**
      * One Mythic+ run the character took part in.

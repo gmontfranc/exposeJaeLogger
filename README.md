@@ -1,4 +1,4 @@
-﻿# exposeJaeLogger
+# exposeJaeLogger
 
 Warcraft Logs Mythic+ death tracker: enter a character and see **where and how they died** in their recent
 Mythic+ keys, with a link to every log and a chart of the most frequent killing blows. Runs are shown in a compact,
@@ -46,6 +46,7 @@ Optional settings (also in `.env`):
 |---|---|---|
 | `WCL_SEASON_ZONE_ID` | auto | Warcraft Logs zone id of the current M+ season. Empty = the newest "Mythic+" zone. |
 | `WCL_SEASON_START` | none | First day of the season (`yyyy-MM-dd`). Older reports are not scanned. |
+| `WCL_SEASON_DAY_START_HOUR` | `6` | Hour (user time) at which a new day starts for "days played", so a session past midnight counts as one day. |
 
 ## How data is cached
 
@@ -53,6 +54,12 @@ Optional settings (also in `.env`):
 - **Report details and deaths** are stored in an embedded H2 database (`backend/data/` when run locally, the `backend-data`
   volume in Docker) and survive restarts. A report is only re-downloaded if it changed (a live log that grew).
 - Missing reports are fetched 10 per request, in parallel, and deaths with one request per report.
+- The last report list of each character and the season's dungeon list are stored too, so the app keeps working
+  when Warcraft Logs is down or the **rate limit** is reached: you get the stored data with a notice saying it may be
+  incomplete. An error is only shown when nothing is stored.
+- The UI first asks for stored data only (`storedOnly=true`, instant), then for the live data, and highlights runs
+  that the refresh found. Recently searched characters are kept in the browser (`localStorage`).
+- Every query also asks Warcraft Logs for its `rateLimitData` (points used this hour), shown at the top of the page.
 - To reset: delete `backend/data/` (local) or run `docker compose down -v`.
 
 ## Run with Docker Compose
@@ -100,17 +107,25 @@ cd frontend && npm test       # Vitest + React Testing Library
 | `name` | character name |
 | `minKeyLevel` | lowest keystone level to include (2-40, default 10) |
 | `limit` | number of recent reports to scan (1-25, default 10) |
+| `storedOnly` | `true` = answer from stored data only, never call Warcraft Logs (`404` if nothing is stored) |
 
 Errors are returned as [RFC 9457 problem details](https://www.rfc-editor.org/rfc/rfc9457) (`404` unknown character,
 `400` invalid input, `429` rate limited, `502` Warcraft Logs error).
 
 Each death has `afterTankDeath: { tank, time }` (or `null`) and the response has `tankDeathWindowMs`.
+When (part of) the answer comes from stored data, `notice` says why (`RATE_LIMITED`, `UPSTREAM_ERROR` or
+`STORED_ONLY`) and how many reports/runs could not be loaded; otherwise it is `null`.
 
 `GET /api/characters/{region}/{realm}/{name}/resilience?timeZone=Europe/Paris`
 
 Scans the character's reports of the current season (paginated, up to 300) and returns the resilience level, the
 best timed key per dungeon, the effort per level and the dungeons missing for the next level. `timeZone` (IANA id,
-default `UTC`) decides what counts as a "day played".
+default `UTC`) and `dayStartHour` in the response decide what counts as a "day played". It also accepts `storedOnly`
+and returns a `notice`.
+
+`GET /api/rate-limit` returns `{ limitPerHour, pointsSpentThisHour, resetsAt, observedAt }` (epoch millis), or `204`
+when unknown. The value is learned from regular queries; Warcraft Logs is only asked directly when it is older than
+5 minutes.
 
 Operational endpoints: `/actuator/health`, `/actuator/caches`, `/actuator/metrics/cache.gets`.
 

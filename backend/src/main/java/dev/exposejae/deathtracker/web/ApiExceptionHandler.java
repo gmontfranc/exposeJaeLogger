@@ -1,5 +1,7 @@
 package dev.exposejae.deathtracker.web;
 
+import dev.exposejae.deathtracker.reports.FetchContext;
+import dev.exposejae.deathtracker.reports.NoStoredDataException;
 import dev.exposejae.deathtracker.wcl.CharacterNotFoundException;
 import dev.exposejae.deathtracker.wcl.WarcraftLogsApiException;
 import org.slf4j.Logger;
@@ -10,7 +12,6 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.security.oauth2.core.OAuth2AuthorizationException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
@@ -30,6 +31,14 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
+    /** Only for {@code storedOnly=true} requests: the UI then simply waits for the live request. */
+    @ExceptionHandler(NoStoredDataException.class)
+    ProblemDetail noStoredData(NoStoredDataException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+        problem.setTitle("No stored data");
+        return problem;
+    }
+
     @ExceptionHandler(OAuth2AuthorizationException.class)
     ProblemDetail authorizationFailed(OAuth2AuthorizationException e) {
         log.error("Could not obtain a Warcraft Logs access token", e);
@@ -41,7 +50,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler({WarcraftLogsApiException.class, GraphQlClientException.class, RestClientException.class})
     ProblemDetail upstreamFailure(RuntimeException e) {
-        if (hasCause(e, HttpClientErrorException.TooManyRequests.class)) {
+        if (FetchContext.isRateLimited(e)) {
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS,
                     "Warcraft Logs rate limit reached, please try again later.");
             problem.setTitle("Rate limited");
@@ -51,14 +60,5 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
         problem.setTitle("Warcraft Logs request failed");
         return problem;
-    }
-
-    private static boolean hasCause(Throwable throwable, Class<? extends Throwable> type) {
-        for (Throwable current = throwable; current != null; current = current.getCause()) {
-            if (type.isInstance(current)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

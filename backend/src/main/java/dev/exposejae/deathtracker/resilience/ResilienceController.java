@@ -3,6 +3,7 @@ package dev.exposejae.deathtracker.resilience;
 import java.time.DateTimeException;
 import java.time.ZoneId;
 
+import dev.exposejae.deathtracker.reports.FetchContext;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import org.springframework.http.HttpStatus;
@@ -31,8 +32,10 @@ public class ResilienceController {
             @PathVariable @Pattern(regexp = "(?i)us|eu|kr|tw|cn", message = "must be one of us, eu, kr, tw, cn") String region,
             @PathVariable @NotBlank String realm,
             @PathVariable @NotBlank String name,
-            @RequestParam(defaultValue = "UTC") String timeZone) {
-        return service.resilience(name, realm, region, parseZone(timeZone));
+            @RequestParam(defaultValue = "UTC") String timeZone,
+            @RequestParam(defaultValue = "false") boolean storedOnly) {
+        return service.resilience(name, realm, region, parseZone(timeZone),
+                storedOnly ? FetchContext.storedOnly() : FetchContext.live());
     }
 
     private static ZoneId parseZone(String timeZone) {

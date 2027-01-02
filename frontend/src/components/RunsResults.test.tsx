@@ -11,6 +11,7 @@ const data: RunsResponse = {
   region: "eu",
   minKeyLevel: 10,
   tankDeathWindowMs: 20_000,
+  notice: null,
   runs: [
     makeRun({ fightId: 1, dungeon: "Timed Key", status: "TIMED", upgrades: 1 }),
     makeRun({ fightId: 2, dungeon: "Depleted Key", status: "DEPLETED", upgrades: 0 }),

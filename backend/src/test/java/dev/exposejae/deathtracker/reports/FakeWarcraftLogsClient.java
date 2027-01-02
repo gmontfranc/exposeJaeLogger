@@ -16,6 +16,9 @@ public class FakeWarcraftLogsClient implements WarcraftLogsClient {
     public final Map<String, WclModel.FightDeaths> deaths = new HashMap<>();
     public final List<WclModel.Zone> zones = new ArrayList<>();
     public boolean notFound;
+    /** When set, every call throws it (e.g. a rate-limit error). */
+    public RuntimeException failure;
+    public WclModel.RateLimitData rateLimit;
 
     public final List<String> listCalls = new ArrayList<>();
     public final List<List<String>> reportCalls = new ArrayList<>();
@@ -28,6 +31,7 @@ public class FakeWarcraftLogsClient implements WarcraftLogsClient {
     @Override
     public synchronized WclModel.ReportPage recentReports(String name, String realmSlug, String region, int limit, int page) {
         listCalls.add("limit=" + limit + ",page=" + page);
+        failIfRequested();
         if (notFound) {
             throw new CharacterNotFoundException(name, realmSlug, region);
         }
@@ -42,12 +46,14 @@ public class FakeWarcraftLogsClient implements WarcraftLogsClient {
     @Override
     public synchronized List<WclModel.Report> reports(List<String> codes) {
         reportCalls.add(List.copyOf(codes));
+        failIfRequested();
         return reports.stream().filter(report -> codes.contains(report.code())).toList();
     }
 
     @Override
     public synchronized Map<Integer, WclModel.FightDeaths> fightDeaths(String reportCode, List<Integer> fightIds) {
         deathCalls.add(List.copyOf(fightIds));
+        failIfRequested();
         Map<Integer, WclModel.FightDeaths> result = new HashMap<>();
         fightIds.forEach(id -> {
             WclModel.FightDeaths fightDeaths = deaths.get(reportCode + "#" + id);
@@ -60,6 +66,23 @@ public class FakeWarcraftLogsClient implements WarcraftLogsClient {
 
     @Override
     public List<WclModel.Zone> zones() {
+        failIfRequested();
         return zones;
+    }
+
+    @Override
+    public WclModel.RateLimitData rateLimit() {
+        failIfRequested();
+        return rateLimit;
+    }
+
+    public int totalCalls() {
+        return listCalls.size() + reportCalls.size() + deathCalls.size();
+    }
+
+    private void failIfRequested() {
+        if (failure != null) {
+            throw failure;
+        }
     }
 }

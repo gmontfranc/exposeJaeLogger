@@ -24,8 +24,11 @@ public record WclProperties(
     /**
      * @param zoneId     Warcraft Logs zone of the season (e.g. "Mythic+ Season 2"); auto-detected when null
      * @param start      first day of the season; reports older than that are not scanned. Optional
-     * @param maxReports upper bound on how many recent reports a season scan may read
+     * @param maxReports   upper bound on how many recent reports a season scan may read
+     * @param dayStartHour hour (0-23, user time) at which a new day starts when counting days played, so a
+     *                     late-night session that crosses midnight counts as a single day
      */
-    public record Season(Integer zoneId, LocalDate start, @DefaultValue("300") int maxReports) {
+    public record Season(Integer zoneId, LocalDate start, @DefaultValue("300") int maxReports,
+                         @DefaultValue("6") int dayStartHour) {
     }
 }

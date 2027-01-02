@@ -10,6 +10,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import dev.exposejae.deathtracker.config.WclProperties;
+import dev.exposejae.deathtracker.reports.FetchContext;
 import dev.exposejae.deathtracker.reports.ReportService;
 import dev.exposejae.deathtracker.wcl.WclModel;
 import org.springframework.stereotype.Service;
@@ -33,18 +34,19 @@ public class DeathTrackerService {
         this.tankDeathWindowMs = properties.tankDeathWindow().toMillis();
     }
 
-    public RunsResponse findRuns(String name, String realmSlug, String region, int minKeyLevel, int limit) {
+    public RunsResponse findRuns(String name, String realmSlug, String region, int minKeyLevel, int limit,
+                                 FetchContext context) {
         String normalizedName = name.trim();
         String normalizedRealm = realmSlug.trim().toLowerCase(Locale.ROOT);
         String normalizedRegion = region.trim().toLowerCase(Locale.ROOT);
 
         // Lower-cased name keeps the cache key stable for "Jae" vs "jae" (WCL itself is case-insensitive).
         List<WclModel.Report> reports = reportService.recentReports(
-                normalizedName.toLowerCase(Locale.ROOT), normalizedRealm, normalizedRegion, limit);
+                normalizedName.toLowerCase(Locale.ROOT), normalizedRealm, normalizedRegion, limit, context);
 
         // One task per report: each fetches the deaths of all its matching fights in a single request.
         List<Callable<List<RunsResponse.Run>>> tasks = reports.stream()
-                .<Callable<List<RunsResponse.Run>>>map(report -> () -> runsOf(report, normalizedName, normalizedRealm, minKeyLevel))
+                .<Callable<List<RunsResponse.Run>>>map(report -> () -> runsOf(report, normalizedName, normalizedRealm, minKeyLevel, context))
                 .toList();
 
         List<RunsResponse.Run> runs = ReportService.inParallel(tasks).stream()
@@ -53,10 +55,12 @@ public class DeathTrackerService {
                         Comparator.nullsLast(Comparator.<Long>reverseOrder())))
                 .toList();
 
-        return new RunsResponse(normalizedName, normalizedRealm, normalizedRegion, minKeyLevel, tankDeathWindowMs, runs);
+        return new RunsResponse(normalizedName, normalizedRealm, normalizedRegion, minKeyLevel, tankDeathWindowMs, runs,
+                context.notice());
     }
 
-    private List<RunsResponse.Run> runsOf(WclModel.Report report, String name, String realmSlug, int minKeyLevel) {
+    private List<RunsResponse.Run> runsOf(WclModel.Report report, String name, String realmSlug, int minKeyLevel,
+                                          FetchContext context) {
         Set<Integer> playerIds = playerActorIds(report, name, realmSlug);
         List<WclModel.Fight> fights = safe(report.fights()).stream()
                 .filter(fight -> isMatchingRun(fight, playerIds, minKeyLevel))
@@ -65,8 +69,11 @@ public class DeathTrackerService {
             return List.of();
         }
         Map<Integer, WclModel.FightDeaths> deaths = reportService.fightDeaths(report,
-                fights.stream().map(WclModel.Fight::id).toList());
-        return fights.stream()
+                fights.stream().map(WclModel.Fight::id).toList(), context);
+        // A run whose deaths could not be loaded is left out rather than shown as "no deaths".
+        List<WclModel.Fight> known = fights.stream().filter(fight -> deaths.containsKey(fight.id())).toList();
+        context.skippedRuns(fights.size() - known.size());
+        return known.stream()
                 .map(fight -> toRun(report, fight, playerIds, deaths.get(fight.id())))
                 .toList();
     }

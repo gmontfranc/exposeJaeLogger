@@ -26,11 +26,14 @@ import org.springframework.stereotype.Service;
  * The one place that decides whether to call Warcraft Logs, read the database or use the in-memory cache.
  * <ol>
  *   <li>The character's report list (cheap query) is cached in memory for a few minutes. A cached list is
- *       reused for any smaller request: asking for 10 reports after 25 just slices the cached list.</li>
+ *       reused for any smaller request: asking for 10 reports after 25 just slices the cached list. The
+ *       longest list ever fetched is also stored in the database, for when Warcraft Logs can't be called.</li>
  *   <li>Report details (fights, players) and fight deaths never change once uploaded, so they are stored in
  *       the database and only fetched for reports we have never seen (or that grew since, see
  *       {@link ReportStore}).</li>
  *   <li>Whatever is missing is fetched in batches: several reports per request, several fights per request.</li>
+ *   <li>Every call goes through the request's {@link FetchContext}: after a failure (e.g. rate limit), or in
+ *       stored-only mode, the rest of the request is served from the database.</li>
  * </ol>
  */
 @Service
@@ -40,6 +43,7 @@ public class ReportService {
     static final int REPORTS_PER_REQUEST = 10;
     /** Fights per {@code FightDeaths} request (each fight adds two aliased fields to the query). */
     static final int FIGHTS_PER_REQUEST = 10;
+    private static final String ZONES_KEY = "all";
 
     private final WarcraftLogsClient client;
     private final ReportStore store;
@@ -52,9 +56,10 @@ public class ReportService {
     }
 
     /** The character's {@code count} most recent reports with their fights and players, newest first. */
-    public List<WclModel.Report> recentReports(String name, String realmSlug, String region, int count) {
-        ReportList list = reportList(name, realmSlug, region, count, null);
-        return details(list.reports().subList(0, Math.min(count, list.reports().size())));
+    public List<WclModel.Report> recentReports(String name, String realmSlug, String region, int count,
+                                               FetchContext context) {
+        ReportList list = reportList(name, realmSlug, region, count, null, context);
+        return details(list.reports().subList(0, Math.min(count, list.reports().size())), context);
     }
 
     /**
@@ -64,8 +69,8 @@ public class ReportService {
      * @param since epoch millis of the season start, or null to rely on {@code maxReports} only
      */
     public SeasonReports seasonReports(String name, String realmSlug, String region, int zoneId, int maxReports,
-                                       Long since) {
-        ReportList list = reportList(name, realmSlug, region, maxReports, since);
+                                       Long since, FetchContext context) {
+        ReportList list = reportList(name, realmSlug, region, maxReports, since, context);
         List<WclModel.ReportSummary> scanned = list.reports().stream()
                 .limit(maxReports)
                 .filter(summary -> since == null || summary.startTime() == null || summary.startTime() >= since)
@@ -75,39 +80,80 @@ public class ReportService {
                 .filter(summary -> summary.zone() != null && summary.zone().id() == zoneId)
                 .toList();
         boolean truncated = !list.covers(Integer.MAX_VALUE, since) && scanned.size() >= maxReports;
-        return new SeasonReports(details(inSeason), scanned.size(), truncated);
+        return new SeasonReports(details(inSeason, context), scanned.size(), truncated);
     }
 
-    /** Deaths and tanks of the given fights of one report, keyed by fight id. */
-    public Map<Integer, WclModel.FightDeaths> fightDeaths(WclModel.Report report, Collection<Integer> fightIds) {
+    /**
+     * Deaths and tanks of the given fights of one report, keyed by fight id. Fights whose deaths could not be
+     * loaded (Warcraft Logs unavailable and nothing stored) are absent from the map.
+     */
+    public Map<Integer, WclModel.FightDeaths> fightDeaths(WclModel.Report report, Collection<Integer> fightIds,
+                                                          FetchContext context) {
         if (fightIds.isEmpty()) {
             return Map.of();
         }
         long endTime = report.endTime() == null ? -1 : report.endTime();
         Map<Integer, WclModel.FightDeaths> result = new HashMap<>(store.findFightDeaths(report.code(), endTime, fightIds));
-        List<Integer> missing = fightIds.stream().filter(id -> !result.containsKey(id)).distinct().toList();
 
-        for (List<Integer> chunk : chunks(missing, FIGHTS_PER_REQUEST)) {
-            Map<Integer, WclModel.FightDeaths> fetched = new HashMap<>(client.fightDeaths(report.code(), chunk));
+        for (List<Integer> chunk : chunks(missing(fightIds, result), FIGHTS_PER_REQUEST)) {
+            Map<Integer, WclModel.FightDeaths> response = context.attempt(() -> client.fightDeaths(report.code(), chunk), null);
+            if (response == null) {
+                continue;
+            }
+            Map<Integer, WclModel.FightDeaths> fetched = new HashMap<>(response);
             chunk.forEach(id -> fetched.putIfAbsent(id, new WclModel.FightDeaths(List.of(), Set.of())));
             if (report.endTime() != null) {
                 store.saveFightDeaths(report.code(), endTime, fetched);
             }
             result.putAll(fetched);
         }
+
+        List<Integer> stillMissing = missing(fightIds, result);
+        if (!stillMissing.isEmpty() && !context.mayCallUpstream()) {
+            // Offline: deaths stored for an older version of a live-logged report are better than nothing.
+            result.putAll(store.findFightDeaths(report.code(), null, stillMissing));
+        }
         return result;
     }
 
-    private ReportList reportList(String name, String realmSlug, String region, int count, Long since) {
-        Cache cache = Objects.requireNonNull(cacheManager.getCache(CacheConfig.REPORT_LISTS));
+    /** Warcraft Logs zones: in-memory cache, else fetched (and stored), else the stored copy. */
+    public List<WclModel.Zone> zones(FetchContext context) {
+        Cache cache = cache(CacheConfig.ZONES);
+        @SuppressWarnings("unchecked")
+        List<WclModel.Zone> cached = cache.get(ZONES_KEY, List.class);
+        if (cached != null) {
+            return cached;
+        }
+        List<WclModel.Zone> fetched = context.attempt(client::zones, null);
+        if (fetched != null && !fetched.isEmpty()) {
+            cache.put(ZONES_KEY, fetched);
+            store.saveZones(fetched);
+            return fetched;
+        }
+        return store.findZones().orElseThrow(context::nothingStored);
+    }
+
+    private ReportList reportList(String name, String realmSlug, String region, int count, Long since,
+                                  FetchContext context) {
+        Cache cache = cache(CacheConfig.REPORT_LISTS);
         String key = name + "|" + realmSlug + "|" + region;
         ReportList cached = cache.get(key, ReportList.class);
         if (cached != null && cached.covers(count, since)) {
             return cached;
         }
-        ReportList fresh = fetchReportList(name, realmSlug, region, count, since);
-        cache.put(key, fresh);
-        return fresh;
+        ReportList fresh = context.attempt(() -> fetchReportList(name, realmSlug, region, count, since), null);
+        if (fresh != null) {
+            cache.put(key, fresh);
+            store.saveReportList(key, fresh.extendWith(store.findReportList(key).orElse(null)));
+            return fresh;
+        }
+        // Warcraft Logs unavailable (or stored-only): the longest list we know of.
+        // Every fetched list was merged into the stored one, so it is at least as long as the cached one.
+        ReportList best = store.findReportList(key).orElse(cached);
+        if (best == null) {
+            throw context.nothingStored();
+        }
+        return best;
     }
 
     /** Pages through {@code recentReports} until we have enough (at most 100 per page). */
@@ -125,7 +171,7 @@ public class ReportService {
     }
 
     /** Full reports for the given summaries, from the database when we have this exact version, else fetched. */
-    private List<WclModel.Report> details(List<WclModel.ReportSummary> summaries) {
+    private List<WclModel.Report> details(List<WclModel.ReportSummary> summaries, FetchContext context) {
         Set<String> codes = new LinkedHashSet<>(summaries.stream().map(WclModel.ReportSummary::code).toList());
         Map<String, WclModel.Report> known = new HashMap<>(store.findReports(codes));
         List<String> missing = summaries.stream()
@@ -139,7 +185,7 @@ public class ReportService {
 
         // Batches are independent HTTP calls: run them concurrently on virtual threads.
         List<Callable<List<WclModel.Report>>> batches = chunks(missing, REPORTS_PER_REQUEST).stream()
-                .<Callable<List<WclModel.Report>>>map(chunk -> () -> client.reports(chunk))
+                .<Callable<List<WclModel.Report>>>map(chunk -> () -> context.attempt(() -> client.reports(chunk), List.of()))
                 .toList();
         for (List<WclModel.Report> fetched : inParallel(batches)) {
             for (WclModel.Report report : fetched) {
@@ -147,7 +193,19 @@ public class ReportService {
                 known.put(report.code(), report);
             }
         }
+        if (!context.mayCallUpstream()) {
+            // An outdated stored version of a report is kept; reports we never downloaded are reported as skipped.
+            missing.stream().filter(code -> !known.containsKey(code)).forEach(code -> context.skippedReport());
+        }
         return codes.stream().map(known::get).filter(Objects::nonNull).toList();
+    }
+
+    private Cache cache(String name) {
+        return Objects.requireNonNull(cacheManager.getCache(name));
+    }
+
+    private static List<Integer> missing(Collection<Integer> ids, Map<Integer, ?> found) {
+        return ids.stream().filter(id -> !found.containsKey(id)).distinct().toList();
     }
 
     /** Runs the tasks concurrently on virtual threads and returns their results in order. */
@@ -190,26 +248,6 @@ public class ReportService {
                 throw runtimeException;
             }
             throw new WarcraftLogsApiException("Warcraft Logs request failed", e.getCause());
-        }
-    }
-
-    /**
-     * A prefix of the character's report list, newest first.
-     *
-     * @param complete true when Warcraft Logs has no more pages, i.e. this is the whole list
-     */
-    record ReportList(List<WclModel.ReportSummary> reports, boolean complete) {
-
-        /** Whether this list can answer a request for {@code count} reports (or back to {@code since}). */
-        boolean covers(int count, Long since) {
-            if (complete || reports.size() >= count) {
-                return true;
-            }
-            if (since == null || reports.isEmpty()) {
-                return false;
-            }
-            Long oldest = reports.getLast().startTime();
-            return oldest != null && oldest < since;
         }
     }
 

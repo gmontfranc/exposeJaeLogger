@@ -50,6 +50,26 @@ export interface RunsResponse {
   /** Deaths this soon after a tank death are flagged with afterTankDeath. */
   tankDeathWindowMs: number
   runs: Run[]
+  /** Set when (part of) the data comes from the backend's storage only, see DataNotice. */
+  notice: DataNotice | null
+}
+
+// Mirrors backend/.../reports/DataNotice.java.
+export interface DataNotice {
+  /** RATE_LIMITED / UPSTREAM_ERROR: Warcraft Logs failed, stored data shown. STORED_ONLY: not checked yet. */
+  reason: "RATE_LIMITED" | "UPSTREAM_ERROR" | "STORED_ONLY"
+  message: string
+  /** Reports that could not be loaded at all (never stored). */
+  skippedReports: number
+  /** Runs left out because their deaths were never stored. */
+  skippedRuns: number
+}
+
+/** Options shared by the character endpoints. */
+export interface FetchOptions {
+  /** Answer from the backend's database only, without calling Warcraft Logs (fast, used for the first paint). */
+  storedOnly?: boolean
+  signal?: AbortSignal
 }
 
 export class ApiError extends Error {
@@ -77,22 +97,41 @@ function characterPath(params: CharacterParams): string {
   return [params.region, toRealmSlug(params.realm), params.name.trim()].map(encodeURIComponent).join("/")
 }
 
-export async function fetchRuns(params: SearchParams, signal?: AbortSignal): Promise<RunsResponse> {
+export async function fetchRuns(params: SearchParams, options: FetchOptions = {}): Promise<RunsResponse> {
   const query = new URLSearchParams({
     minKeyLevel: String(params.minKeyLevel),
     limit: String(params.limit),
   })
-  return getJson<RunsResponse>(`/api/characters/${characterPath(params)}/runs?${query}`, signal)
+  if (options.storedOnly) query.set("storedOnly", "true")
+  return getJson<RunsResponse>(`/api/characters/${characterPath(params)}/runs?${query}`, options.signal)
 }
 
 /** @param timeZone IANA zone used to count "days played", e.g. "Europe/Paris". */
 export async function fetchResilience(
   params: CharacterParams,
   timeZone: string,
-  signal?: AbortSignal,
+  options: FetchOptions = {},
 ): Promise<ResilienceResponse> {
   const query = new URLSearchParams({ timeZone })
-  return getJson<ResilienceResponse>(`/api/characters/${characterPath(params)}/resilience?${query}`, signal)
+  if (options.storedOnly) query.set("storedOnly", "true")
+  return getJson<ResilienceResponse>(`/api/characters/${characterPath(params)}/resilience?${query}`, options.signal)
+}
+
+// Mirrors backend/.../wcl/RateLimitTracker.RateLimit.
+export interface RateLimit {
+  limitPerHour: number
+  pointsSpentThisHour: number
+  /** Epoch millis when the hourly budget resets. */
+  resetsAt: number
+  /** Epoch millis when Warcraft Logs reported these numbers. */
+  observedAt: number
+}
+
+/** The Warcraft Logs point budget, or null when the backend doesn't know it (HTTP 204). */
+export async function fetchRateLimit(signal?: AbortSignal): Promise<RateLimit | null> {
+  const response = await fetch("/api/rate-limit", { signal, headers: { Accept: "application/json" } })
+  if (response.status === 204 || !response.ok) return null
+  return (await response.json()) as RateLimit
 }
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -144,6 +183,8 @@ export interface ResilienceResponse {
   region: Region
   season: { zoneId: number; name: string }
   timeZone: string
+  /** Hour (user time) at which a new day starts for daysPlayed/calendarDays, e.g. 6 = 06:00. */
+  dayStartHour: number
   /** Every dungeon timed at this level or higher; null while a dungeon was never timed. */
   resilience: number | null
   dungeons: ResilienceDungeon[]
@@ -153,4 +194,5 @@ export interface ResilienceResponse {
   keysCounted: number
   /** The report limit was hit before the start of the season. */
   truncated: boolean
+  notice: DataNotice | null
 }
